@@ -6,7 +6,10 @@ import traceback
 from pathlib import Path
 
 
-def run(root, entry, packages, output):
+def run(root, entry, packages, output, native_dir=None):
+    if native_dir:
+        os.environ["BASE_CORE_LIBRARY"] = os.path.join(native_dir, "libbase_core.so")
+        import base_core
     old_path, cwd, argv = sys.path[:], os.getcwd(), sys.argv
     previous = set(sys.modules)
     with open(output, "w", encoding="utf-8") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):

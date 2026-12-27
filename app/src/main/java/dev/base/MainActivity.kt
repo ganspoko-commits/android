@@ -35,7 +35,8 @@ open PATH · save · run · git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
 pkg list · pkg use FILE.whl · export PATH · clear
-tree · backup PATH · restore NAME"""
+tree · backup PATH · restore NAME
+cp SRC DST · crc32 PATH"""
 
     private fun log(msg: String) = runOnUiThread { output.append("$msg\n") }
 
@@ -207,6 +208,12 @@ tree · backup PATH · restore NAME"""
                     Git.cloneRepository().setURI(parts[1]).setDirectory(it).setTimeout(90).call().close()
                 })
             }
+            "crc32" -> job { log(NativeCore.checksum(folder.inside(arg))) }
+            "cp" -> job {
+                require(' ' in arg)
+                log("Байт: " + NativeCore.duplicate(folder.inside(arg.substringBefore(' ')),
+                    folder.inside(arg.substringAfter(' '))))
+            }
             "tree" -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3)
             "backup", "restore" -> job {
                 val tree = Uri.parse(requireNotNull(prefs.getString("tree", null)) { "Сначала выполните tree" })
@@ -217,9 +224,7 @@ tree · backup PATH · restore NAME"""
                     require(src.isFile)
                     val parent = DocumentsContract.buildDocumentUriUsingTree(tree,id)
                     val dst = requireNotNull(DocumentsContract.createDocument(resolver,parent,"application/octet-stream",src.name))
-                    src.inputStream().use { input ->
-                        requireNotNull(resolver.openOutputStream(dst)).use { log("Байт: " + input.copyTo(it)) }
-                    }
+                    log("Байт: " + NativeCore.exportFile(resolver,src,dst))
                 } else {
                     val target = folder.inside(arg)
                     require(!target.exists() && '/' !in arg)
@@ -230,7 +235,7 @@ tree · backup PATH · restore NAME"""
                         null
                     }
                     val src = DocumentsContract.buildDocumentUriUsingTree(tree,requireNotNull(key))
-                    requireNotNull(resolver.openInputStream(src)).use { log("Байт: " + target.replaceFrom(it)) }
+                    log("Байт: " + NativeCore.importFile(resolver,src,target))
                 }
             }
             "export" -> {
@@ -258,35 +263,33 @@ tree · backup PATH · restore NAME"""
             }
             if (request == 2) {
                 val src = folder.inside(prefs.getString("export","")!!)
-                src.inputStream().use { input ->
-                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).use { log("Байт: " + input.copyTo(it)) }
-                }
+                log("Байт: " + NativeCore.exportFile(contentResolver,src,uri))
                 return@job
             }
             val name = contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: "import.bin"
             require('/' !in name)
-            requireNotNull(contentResolver.openInputStream(uri)).use { input ->
-                if (name.endsWith(".zip",true)) {
-                    var dir = store.create("zip-" + System.currentTimeMillis()) { unpack(input,it) }
-                    val child = dir.listFiles()?.singleOrNull()
-                    if (child != null && child.isDirectory) {
-                        val target = store.projects.resolve(dir.name + "-root")
-                        if (child.renameTo(target)) { dir.delete(); dir = target }
-                    }
-                    if (dir.resolve("manifest.json").isFile) {
-                        val archiveName = dir.name + ".zip"
-                        requireNotNull(contentResolver.openInputStream(uri)).use { dir.inside(archiveName).replaceFrom(it) }
-                        log("Модуль: module install $archiveName")
-                    }
-                    select(dir)
-                } else {
-                    val file = folder.inside(name)
-                    require(!file.exists()) { "Файл существует. Создайте проект через new NAME" }
-                    log("$name · ${file.replaceFrom(input)} байт")
-                    if (file.extension == "whl") log("pkg install $name")
+            if (name.endsWith(".zip",true)) {
+                var dir = store.create("zip-" + System.currentTimeMillis()) { stage ->
+                    requireNotNull(contentResolver.openInputStream(uri)).use { unpack(it,stage) }
                 }
+                val child = dir.listFiles()?.singleOrNull()
+                if (child != null && child.isDirectory) {
+                    val target = store.projects.resolve(dir.name + "-root")
+                    if (child.renameTo(target)) { dir.delete(); dir = target }
+                }
+                if (dir.resolve("manifest.json").isFile) {
+                    val archiveName = dir.name + ".zip"
+                    NativeCore.importFile(contentResolver,uri,dir.inside(archiveName))
+                    log("Модуль: module install $archiveName")
+                }
+                select(dir)
+            } else {
+                val file = folder.inside(name)
+                require(!file.exists()) { "Файл существует. Создайте проект через new NAME" }
+                log("$name · ${NativeCore.importFile(contentResolver,uri,file)} байт")
+                if (file.extension == "whl") log("pkg install $name")
             }
         }
     }
@@ -298,7 +301,7 @@ tree · backup PATH · restore NAME"""
                 job {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                     val out = filesDir.resolve("cache/python.log")
-                    Python.getInstance().getModule("base_runner").callAttr("run",folder.path,name,wheels.root.path,out.path)
+                    Python.getInstance().getModule("base_runner").callAttr("run",folder.path,name,wheels.root.path,out.path,applicationInfo.nativeLibraryDir)
                     out.forEachLine { log(it) }
                     log("Python завершён")
                 }

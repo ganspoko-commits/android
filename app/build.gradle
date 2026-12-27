@@ -27,3 +27,13 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }
+
+def rustLibs = layout.buildDirectory.dir("generated/rustJni")
+android.sourceSets.main.jniLibs.srcDir(rustLibs)
+android.packaging.jniLibs.useLegacyPackaging = true
+def rustBuild = tasks.register("buildRust", Exec) {
+    inputs.files(rootProject.fileTree("native") { exclude "target/**" })
+    outputs.dir(rustLibs)
+    commandLine "bash", rootProject.file("native/build.sh"), rustLibs.get().asFile
+}
+tasks.named("preBuild").configure { dependsOn rustBuild }
