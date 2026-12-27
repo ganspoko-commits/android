@@ -12,8 +12,6 @@ import android.net.Uri
 import android.view.*
 import android.webkit.WebView
 import android.widget.*
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import org.eclipse.jgit.api.Git
 import java.io.File
 import java.net.URI
@@ -31,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
     private val worker = Executors.newSingleThreadExecutor()
+    private var python: PythonSession? = null
+    private lateinit var runButton: Button
     private var busy = false
     private var opened = ""
     private var original = ""
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
         }
     }
     private val help = """projects · new NAME · use NAME · ls [DIR]
-open PATH · save · run · git clone HTTPS_URL NAME
+open PATH · save · run · stop · git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
 pkg sync · pkg list · pkg use FILE.whl · export PATH · clear
@@ -188,15 +188,17 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         column.addView(header)
         val bar = LinearLayout(this)
         column.addView(bar)
-        fun button(label: String, click: () -> Unit) {
-            bar.addView(Button(this).apply {
+        fun button(label: String, click: () -> Unit): Button {
+            val item = Button(this).apply {
                 text = label
                 textSize = 13f
                 isAllCaps = false
                 setPadding(0,0,0,0)
                 setTextColor(if (label.contains("Пуск")) 0xff81e7c2.toInt() else 0xffecf3ff.toInt())
                 setOnClickListener { click() }
-            }, LinearLayout.LayoutParams(0,-2,1f))
+            }
+            bar.addView(item, LinearLayout.LayoutParams(0,-2,1f))
+            return item
         }
         button("Проекты") {
             val names = store.projects.list().orEmpty().sorted().toTypedArray()
@@ -211,7 +213,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         }
         button("Файлы") { browse() }
         button("Сохранить") { command("save") }
-        button("▶ Пуск") { command("run") }
+        runButton = button("▶ Пуск") { command(if (python == null) "run" else "stop") }
         button("•••") {
             val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Очистить вывод")
             AlertDialog.Builder(this).setItems(actions) { _, i ->
@@ -266,7 +268,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         }
         fun submit() {
             val line = shell.text.toString().trim()
-            if (line.isEmpty() || busy) return
+            if (line.isEmpty() || (busy && line != "stop")) return
             shell.setText("")
             command(line)
         }
@@ -316,6 +318,10 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     }
 
     private fun command(line: String, accepted: Boolean = false) {
+        if (line == "stop") {
+            python?.stop() ?: closePreview()
+            return
+        }
         if (busy) { log("Дождитесь завершения операции"); return }
         if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git","unzip","zip")) {
             switch { command(line,true) }
@@ -472,13 +478,18 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         AlertDialog.Builder(this).setTitle("Доверяете коду и пакетам?")
             .setMessage("Python имеет доступ ко всем данным приложения и сети. Запускайте только проверенный код.")
             .setNegativeButton("Отмена",null).setPositiveButton("Запустить") { _,_ ->
-                job {
-                    if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
-                    val out = filesDir.resolve("cache/python.log")
-                    Python.getInstance().getModule("base_runner").callAttr("run",folder.path,name,wheels.root.path,out.path,applicationInfo.nativeLibraryDir)
-                    out.forEachLine { log(it) }
-                    log("Python завершён")
+                if (busy) return@setPositiveButton
+                busy = true
+                runButton.text = "■ Стоп"
+                log("Python · $name")
+                val session = PythonSession(this,folder.name,name,{ output.append(it) }) { status ->
+                    busy = false
+                    python = null
+                    runButton.text = "▶ Пуск"
+                    if (!isDestroyed && status.isNotEmpty()) log(status)
                 }
+                python = session
+                session.start()
             }.show()
     }
 
@@ -503,6 +514,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     }
 
     override fun onDestroy() {
+        python?.stop()
         closePreview()
         worker.shutdown()
         super.onDestroy()

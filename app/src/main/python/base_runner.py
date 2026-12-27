@@ -12,15 +12,24 @@ def run(root, entry, packages, output, native_dir=None):
         import base_core
     old_path, cwd, argv = sys.path[:], os.getcwd(), sys.argv
     previous = set(sys.modules)
-    with open(output, "w", encoding="utf-8") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+    # The Android service owns the pipe. Desktop tests can also pass a file path.
+    stream = os.dup(output) if isinstance(output, int) else output
+    with open(stream, "w", buffering=1, encoding="utf-8") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
             os.chdir(root)
             sys.argv = [entry]
             wheels = [str(p.parent / p.read_text()) for p in Path(packages).glob("*/active")]
             sys.path[:0] = [os.path.abspath(os.path.dirname(entry)), root, *wheels]
             runpy.run_path(entry, run_name="__main__")
+            return True
+        except SystemExit as exc:
+            if exc.code is None or exc.code == 0:
+                return True
+            print(f"SystemExit: {exc.code}", file=sys.stderr)
+            return False
         except BaseException:
             traceback.print_exc()
+            return False
         finally:
             os.chdir(cwd)
             sys.path[:], sys.argv = old_path, argv

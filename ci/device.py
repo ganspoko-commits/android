@@ -32,6 +32,11 @@ try:
         archive.writestr("demolib.py", "number = 42")
         archive.writestr("demolib-1.0.dist-info/METADATA", "Name: demolib\nVersion: 1.0\n")
     put("demolib-1.0-py3-none-any.whl", wheel.getvalue())
+    put("loop.py", b"""import time
+print("STREAM_" + "STARTED")
+while True:
+    time.sleep(0.1)
+""")
     put("main.py", b"""import base_core, demolib
 assert demolib.number == 42
 base_core.copy("main.py", "copy.py")

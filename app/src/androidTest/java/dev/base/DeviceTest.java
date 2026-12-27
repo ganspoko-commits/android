@@ -76,6 +76,18 @@ public class DeviceTest extends Instrumentation {
         waitText("$ " + cmd);
     }
 
+    private void launchPython() throws Exception {
+        tap("Пуск");
+        waitUntil("Python confirmation", () -> {
+            AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
+            if (window == null) return false;
+            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText("Запустить")) {
+                if (node.isClickable()) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            return false;
+        });
+    }
+
     private void test() throws Exception {
         Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -88,18 +100,17 @@ public class DeviceTest extends Instrumentation {
             waitUntil("wheel", () -> new File(files, "packages/demolib/active").isFile());
             return;
         }
+        command("open loop.py");
+        waitText("while True:");
+        launchPython();
+        waitText("STREAM_STARTED");
+        tap("Стоп");
+        waitText("Python остановлен");
         command("open main.py");
         waitText("import base_core, demolib");
-        tap("Пуск");
-        waitUntil("Python confirmation", () -> {
-            AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
-            if (window == null) return false;
-            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText("Запустить")) {
-                if (node.isClickable()) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-            return false;
-        });
+        launchPython();
         waitText("Python завершён");
+        waitText("▶ Пуск");
         waitText("PYTHON_RUST_OK");
         command("open main.js");
         waitText("new WebAssembly.Module");
