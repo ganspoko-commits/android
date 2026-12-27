@@ -202,19 +202,32 @@ public class DeviceTest extends Instrumentation {
         tap("↵");
         waitText("Player=Nova");
         waitText("▶ Пуск");
-        command("game orbit-test");
-        waitText("function drawItem");
+        command("gpu");
+        waitText("GPU_CHECK");
+        AtomicReference<View> unsupported = new AtomicReference<>();
+        runOnMainSync(() -> unsupported.set(find(root, v -> text(v).contains("WebGL 2 недоступен"))));
+        boolean gpu = unsupported.get() == null;
+        if (gpu) waitText("WEBGL_DRAW");
+        for (String file : new String[]{"shape.glb", "shape.gltf"}) {
+            runOnMainSync(activity::onBackPressed);
+            runOnMainSync(activity::onBackPressed);
+            runOnMainSync(() -> {
+                EditText terminal = (EditText) find(root, v -> "Terminal".equals(v.getContentDescription()));
+                terminal.setText("clear");
+            });
+            tap("↵");
+            command("model " + file);
+            waitText("GLTF_PARSED " + file);
+            if (gpu) waitText("WEBGL_DRAW 1");
+        }
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
+        command("webgl workspace");
+        waitText("new T.BoxGeometry");
         tap("Пуск");
-        waitText("Сцена загружена · 11");
-        runOnMainSync(activity::onBackPressed);
-        tap("Сцена");
-        confirm("+ Кристалл");
-        confirm("Сохранить");
-        waitText("Сцена сохранена");
-        tap("Пуск");
-        waitText("Сцена загружена · 12");
-        runOnMainSync(activity::onBackPressed);
-        runOnMainSync(activity::onBackPressed);
+        waitText(gpu ? "THREE_READY" : "WebGL 2 недоступен");
+        if (gpu) phase += "_WEBGL2";
+        else phase += "_NO_WEBGL2";
     }
 
     @Override public void onStart() {

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Base · GPU</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101824;color:#eef6ff;font:15px/1.5 system-ui}
+canvas{display:block;width:100vw;height:100vh;touch-action:none}
+header,footer{position:fixed;left:0;right:0;padding:16px;pointer-events:none}
+header{top:0;background:linear-gradient(#0d1421ee,transparent)}
+footer{bottom:0;background:#0d1421d9;display:flex;align-items:center;gap:12px}
+strong{color:#74ecd0;font-size:17px;overflow-wrap:anywhere}
+#info{white-space:pre-line;overflow-wrap:anywhere;max-height:55vh;overflow:auto;pointer-events:auto}
+#stats{flex:1;font-variant-numeric:tabular-nums}button{pointer-events:auto;border:0;border-radius:10px;padding:12px;background:#23384b;color:#9af7df}
+</style>
+<canvas></canvas>
+<header><strong id="title">WebGL 2</strong><div id="info">Проверка графики…</div></header>
+<footer><span id="stats"></span><button hidden id="reset">Камера</button><button onclick="location.reload()">Заново</button></footer>
+<script type="module" src="view.js"></script></html>

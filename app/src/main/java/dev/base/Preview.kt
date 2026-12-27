@@ -9,9 +9,9 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
-fun preview(context: Context, root: File, entry: String, log: (String) -> Unit): WebView {
+fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, graphics: Boolean = false): WebView {
     // Distinct storage for every project and each installed module version.
-    val key = root.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath
+    val key = root.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath + if (graphics) "/.viewer/" else ""
     val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
     val host = digest.take(24).joinToString("") { "%02x".format(it) } + ".invalid"
     val origin = "https://$host/"
@@ -42,9 +42,17 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
                     require(r.url.toString().startsWith(origin))
                     val path = r.url.path!!.removePrefix("/")
                     val wrapper = path.isEmpty()
+                    val asset = if (graphics) when (path) {
+                        "__base/view.html" -> "view.html"
+                        "__base/view.js" -> "view.js"
+                        "__base/lib/three/three.js" -> "three.js"
+                        else -> null
+                    } else null
                     val mime = when (path.substringAfterLast('.')) {
                         "", "html", "htm" -> "text/html"
                         "mjs", "js" -> "text/javascript"
+                        "glb" -> "model/gltf-binary"
+                        "gltf" -> "model/gltf+json"
                         "wasm" -> "application/wasm"
                         "css" -> "text/css"
                         "json" -> "application/json"
@@ -52,7 +60,7 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
                         "woff2" -> "font/woff2"
                         else -> URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
                     }
-                    val input = if (wrapper) {
+                    val input = if (asset != null) context.assets.open("graphics/$asset") else if (wrapper && !graphics) {
                         val src = JSONObject.quote("/" + android.net.Uri.encode(entry, "/"))
                         "<!doctype html><meta charset=utf-8><script type=module>import $src</script>".byteInputStream()
                     } else root.inside(path).inputStream()
@@ -65,6 +73,7 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
                 }
             }
         }
-        loadUrl(origin + if (entry.endsWith(".js") || entry.endsWith(".mjs")) "" else android.net.Uri.encode(entry, "/"))
+        loadUrl(origin + if (graphics) "__base/view.html#" + android.net.Uri.encode(entry)
+            else if (entry.endsWith(".js") || entry.endsWith(".mjs")) "" else android.net.Uri.encode(entry, "/"))
     }
 }

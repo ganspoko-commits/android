@@ -32,7 +32,6 @@ class MainActivity : Activity() {
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
     private var fullScreen = false
-    private var isGame = false
     private lateinit var console: ScrollView
     private lateinit var terminal: LinearLayout
     private lateinit var consoleButton: Button
@@ -125,34 +124,31 @@ class MainActivity : Activity() {
         terminal.visibility = console.visibility
     }
 
-    private fun newGame(name: String) {
-        switch { job { select(createGame(this,store,name),"game.js") } }
+    private fun graphics(model: String = "") {
+        if (model.isNotEmpty()) {
+            val file = runCatching { project.inside(model) }.getOrNull()
+            if (file == null || !file.isFile || file.extension.lowercase() !in modelTypes) {
+                showConsole(true)
+                log("Укажите файл .glb или .gltf в проекте")
+                return
+            }
+        }
+        closePreview()
+        browser = preview(this,project,model,::log,graphics = true).also { pane.addView(it) }
+        expandPreview()
     }
 
-    private fun editScene() {
-        if (busy) return
-        if (!isGame) {
-            promptName("Создать 2D-игру", "Orbit") { newGame(it) }
-            return
-        }
-        fun openScene() {
-            closePreview()
-            val folder = project
-            val scene = folder.inside("scene.json")
-            runCatching {
-                design(folder,org.json.JSONObject(scene.readText())) { json, play ->
-                    job(after = {
-                        if (opened == "scene.json") {
-                            original = json
-                            editor.setText(json)
-                        }
-                        log("Сцена сохранена")
-                        if (play) playGame()
-                    }) { scene.replaceFrom(json.byteInputStream()) }
+    private fun graphicsMenu() {
+        AlertDialog.Builder(this).setTitle("Графика и библиотеки")
+            .setItems(arrayOf("Диагностика WebGL 2","Открыть GLB / glTF в файлах",
+                "Добавить Three.js r180 в проект","Новый проект WebGL 2")) { _, i ->
+                when (i) {
+                    0 -> command("gpu")
+                    1 -> browse()
+                    2 -> command("js install three")
+                    3 -> promptName("Имя проекта","WebGL") { command("webgl $it") }
                 }
-            }.onFailure { showConsole(true); log(it.toString()) }
-        }
-        if (dirty()) saveThen { openScene() } else openScene()
+            }.show()
     }
 
     private fun runDetected() {
@@ -168,11 +164,6 @@ class MainActivity : Activity() {
             .setNegativeButton("Отмена",null)
             .setNeutralButton("Оставить $name") { _,_ -> command("run") }
             .setPositiveButton("Использовать") { _,_ -> path.setText(suggested); command("run") }.show()
-    }
-
-    private fun playGame() {
-        launchEntry(project,"index.html")
-        expandPreview()
     }
 
     private fun showAsset(file: File) {
@@ -204,8 +195,9 @@ class MainActivity : Activity() {
                 else {
                     val file = files[if (parent) i-1 else i]
                     if (file.isDirectory) browse(file)
+                    else if (file.extension.lowercase() in modelTypes) graphics(file.relativeTo(project).invariantSeparatorsPath)
                     else if (file.extension.lowercase() in imageTypes) showAsset(file)
-                    else if (file.extension.lowercase() in setOf("zip","whl","wasm","bin","so","apk","mp3","ogg","wav","mp4","ttf","glb"))
+                    else if (file.extension.lowercase() in setOf("zip","whl","wasm","bin","so","apk","mp3","ogg","wav","mp4","ttf"))
                         Toast.makeText(this,"${file.name} · ${file.length()} байт",Toast.LENGTH_LONG).show()
                     else command("open " + file.relativeTo(project).path)
                 }
@@ -245,7 +237,7 @@ class MainActivity : Activity() {
     private fun newProject() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
         val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
-        val options = listOf("2D-игра · Орбита", "main.py", "main.js", "index.html")
+        val options = listOf("main.py", "main.js", "index.html", "WebGL 2 · Three.js")
         val type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
         }
@@ -255,7 +247,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
                 val name = field.text.toString().trim()
                 val entry = options[type.selectedItemPosition]
-                if (type.selectedItemPosition == 0) newGame(name)
+                if (type.selectedItemPosition == options.lastIndex) command("webgl $name")
                 else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
             }.show()
     }
@@ -305,7 +297,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val help = """game NAME · scene · play · history
+    private val help = """gpu · model PATH · webgl NAME · js install three · history
 projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
@@ -399,7 +391,6 @@ cache info · cache clear"""
         runButton = button("▶ Пуск") {
             when {
                 python != null -> command("stop")
-                isGame -> command("play")
                 else -> runDetected()
             }
         }
@@ -451,8 +442,8 @@ cache info · cache clear"""
                 setOnClickListener { action() }
             },LinearLayout.LayoutParams(0,-2,1f))
         }
-        tool("Код") { closePreview(); if (isGame && opened != "game.js") command("open game.js") }
-        tool("Сцена") { editScene() }
+        tool("Код") { closePreview() }
+        tool("3D / GPU") { graphicsMenu() }
         tool("Ресурсы") {
             runCatching { browse(project.inside("assets").apply { mkdirs() }) }
                 .onFailure { log(it.toString()) }
@@ -537,12 +528,7 @@ cache info · cache clear"""
         project = store.projects.inside(prefs.getString("project","local")!!)
         if (!project.isDirectory) project = store.projects.resolve("local")
         log("Base · help — команды · ls — файлы")
-        job {
-            if (!prefs.contains("project") && project.list()?.isEmpty() == true &&
-                !store.projects.resolve("Orbit").exists()) {
-                select(createGame(this,store,"Orbit"),"game.js")
-            } else select(project, prefs.getString("path", null), true)
-        }
+        job { select(project, prefs.getString("path", null), true) }
     }
 
     private fun select(folder: File, preferred: String? = null, restore: Boolean = false) {
@@ -560,10 +546,8 @@ cache info · cache clear"""
             closePreview()
             approval = null
             val switched = project != folder || opened.isEmpty()
-            isGame = folder.resolve("scene.json").isFile && folder.resolve("index.html").isFile &&
-                folder.resolve("game.js").isFile
-            if (switched) showConsole(!isGame)
-            header.text = if (isGame) "2D    /    ${folder.name}" else "BASE    /    ${folder.name}"
+            if (switched) showConsole(true)
+            header.text = "BASE    /    ${folder.name}"
             original = content
             opened = name
             project = folder
@@ -595,7 +579,7 @@ cache info · cache clear"""
             return
         }
         if (busy) { log("Дождитесь завершения операции"); return }
-        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git","unzip","zip","start")) {
+        if (!accepted && line.substringBefore(' ') in setOf("new","webgl","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
             return
         }
@@ -604,11 +588,20 @@ cache info · cache clear"""
         val name = path.text.toString()
         log("$ $line")
         when (line.substringBefore(' ')) {
-            "game" -> newGame(arg)
-            "scene" -> editScene()
-            "play" -> if (isGame) {
-                if (dirty()) saveThen { playGame() } else playGame()
-            } else command("start")
+            "gpu" -> graphics()
+            "model" -> graphics(arg)
+            "webgl" -> job {
+                select(store.create(arg) { dir ->
+                    installThree(dir)
+                    assets.open("graphics/main.js").use { dir.inside("main.js").replaceFrom(it) }
+                })
+            }
+            "js" -> job {
+                require(arg == "install three") { "js install three" }
+                installThree(folder)
+                runOnUiThread { showConsole(true) }
+                log("Three.js r180 · import * as THREE from './lib/three/three.js'")
+            }
             "history" -> log(history.joinToString("\n"))
             "help" -> log(help)
             "clear" -> output.text = ""
@@ -817,6 +810,7 @@ cache info · cache clear"""
                 log("$name · ${NativeCore.importFile(contentResolver,uri,file)} байт")
                 if (file.extension == "whl") log("pkg install $name")
                 if (file.extension in sources) select(folder,name)
+                if (file.extension.lowercase() in modelTypes) runOnUiThread { graphics(name) }
             }
         }
     }

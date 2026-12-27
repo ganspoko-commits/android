@@ -35,6 +35,9 @@ try:
         archive.writestr("demolib.py", "number = 42")
         archive.writestr("demolib-1.0.dist-info/METADATA", "Name: demolib\nVersion: 1.0\n")
     put("demolib-1.0-py3-none-any.whl", wheel.getvalue())
+    from model import glb, gltf
+    put("shape.glb",glb)
+    put("shape.gltf",gltf)
     put("trust.py", b'print("TRUST_" + "OK")')
     put("dialog.py", b"""answer=input('Hero' + 'Name?')
 print('Player=' + answer)
