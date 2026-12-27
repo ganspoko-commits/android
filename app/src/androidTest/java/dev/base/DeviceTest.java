@@ -92,6 +92,30 @@ public class DeviceTest extends Instrumentation {
         });
     }
 
+    private void clickResult(String title) throws Exception {
+        android.graphics.Rect rect = new android.graphics.Rect();
+        waitUntil(title, () -> {
+            AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
+            if (window == null) return false;
+            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText(title)) {
+                if (!node.isVisibleToUser()) continue;
+                node.getBoundsInScreen(rect);
+                if (!rect.isEmpty()) return true;
+            }
+            return false;
+        });
+        Thread.sleep(350);
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[]{0,1}) {
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),
+                    action,rect.centerX(),rect.centerY(),0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            sendPointerSync(event);
+            event.recycle();
+        }
+        waitForIdleSync();
+    }
+
     private void test() throws Exception {
         Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -178,6 +202,15 @@ public class DeviceTest extends Instrumentation {
         waitText("new WebAssembly.Module");
         tap("Пуск");
         waitText("JS_WASM_OK");
+        runOnMainSync(activity::onBackPressed);
+        command("grep time.sleep");
+        clickResult("loop.py:4");
+        waitText("time.sleep(0.1)");
+        runOnMainSync(() -> {
+            EditText code = (EditText) find(root, v -> "Code".equals(v.getContentDescription()));
+            selection.set(text(code).substring(code.getSelectionStart(),code.getSelectionEnd()));
+        });
+        if (!"time.sleep".equals(selection.get())) throw new AssertionError("Project search: " + selection.get());
         command("unzip demo.zip");
         waitText("from nestedlib import result");
         command("start");

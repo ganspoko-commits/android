@@ -29,7 +29,9 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, 
         }
         webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                log("${message.lineNumber()} · ${message.message()}")
+                val source = message.sourceId().orEmpty().substringBefore('?').substringBefore('#')
+                val path = if (source.startsWith(origin)) android.net.Uri.decode(source.removePrefix(origin)) else ""
+                log("[${message.messageLevel()}] ${path.ifEmpty { entry }}:${message.lineNumber()} · ${message.message()}")
                 return true
             }
         }

@@ -116,12 +116,56 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
     }
 
     fun dispose() {
+        hideSuggestions()
         revision++
         removeCallbacks(render)
         worker.shutdownNow()
     }
 
-    override fun afterTextChanged(s: Editable?) = schedule()
+    var suggest: ((List<String>, (String) -> Unit) -> Unit)? = null
+    private var editId = 0
+    private val complete = Runnable {
+        val end = selectionEnd
+        if (!hasFocus() || !isShown || selectionStart != end || end <= 0 || worker.isShutdown) return@Runnable
+        var start = end
+        while (start > 0 && (text[start-1].isLetterOrDigit() || text[start-1] in "_$")) start--
+        if (end-start < 2) return@Runnable
+        val prefix = text.substring(start,end)
+        val stamp = editId
+        val mode = language
+        val code = text.toString()
+        worker.execute {
+            val items = proposals(code,mode,prefix).take(12)
+            post {
+                if (stamp == editId && selectionEnd == end && hasFocus() && isShown)
+                    suggest?.invoke(items) { value ->
+                        if (stamp == editId && selectionEnd == end) {
+                            text.replace(start,end,value)
+                            setSelection(start+value.length)
+                            hideSuggestions()
+                        }
+                    }
+            }
+        }
+    }
+
+    fun hideSuggestions() {
+        editId++
+        removeCallbacks(complete)
+        suggest?.invoke(emptyList()) {}
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart,selEnd)
+        if (suggest != null) { hideSuggestions(); if (hasFocus()) postDelayed(complete,220) }
+    }
+
+    override fun afterTextChanged(s: Editable?) {
+        schedule()
+        hideSuggestions()
+        if (hasFocus()) postDelayed(complete,220)
+    }
+
     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
 }

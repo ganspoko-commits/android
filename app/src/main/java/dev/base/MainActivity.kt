@@ -183,10 +183,98 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private var logStart = 0
+
+    private fun openAsset(file: File) {
+        val relative = file.relativeTo(project).invariantSeparatorsPath
+        when (file.extension.lowercase()) {
+            in modelTypes -> graphics(relative)
+            in imageTypes -> showAsset(file)
+            "zip","whl","wasm","bin","so","apk","mp3","ogg","wav","mp4","ttf","m4a","flac","aac",
+            "pdf","woff","woff2","ktx2","fbx","otf","dex","jar","webm","gz" -> assetInfo(project,file)
+            else -> command("open $relative")
+        }
+    }
+
+    private fun jump(hit: Location, length: Int = 0) {
+        fun position() {
+            closePreview()
+            val code = editor.text
+            var start = 0
+            repeat(hit.line - 1) {
+                val end = code.indexOf('\n',start)
+                if (end < 0) { log("Строка изменилась"); return }
+                start = end + 1
+            }
+            val at = (start + hit.column).coerceIn(0,code.length)
+            editor.requestFocus()
+            editor.setSelection(at,(at+length).coerceAtMost(code.length))
+            editor.hideSuggestions()
+            editor.post { editor.bringPointIntoView(at) }
+        }
+        if (opened == hit.path) position()
+        else switch {
+            val root = project
+            job(after = { if (opened == hit.path) position() }) {
+                require(root.inside(hit.path).isFile)
+                select(root,hit.path)
+            }
+        }
+    }
+
+    private fun projectQuery() {
+        promptName("Поиск по проекту",query) { if (it.isNotBlank()) command("grep $it") }
+    }
+
+    private fun results(search: ProjectSearch, term: String) {
+        var hits = emptyList<Location>()
+        job(after = {
+            if (hits.isEmpty()) {
+                Toast.makeText(this,"Больше совпадений нет",Toast.LENGTH_SHORT).show()
+            } else {
+                val dialog = AlertDialog.Builder(this).setTitle("По проекту · $term")
+                    .setItems(hits.map { it.toString() }.toTypedArray()) { _,i -> jump(hits[i],term.length) }
+                    .setNegativeButton("Закрыть",null)
+                if (search.more) dialog.setPositiveButton("Ещё") { _,_ -> results(search,term) }
+                dialog.show()
+            }
+        }) { hits = search.page() }
+    }
+
+    private fun problems() {
+        val snapshot = output.text.substring(logStart.coerceAtMost(output.length()))
+        val root = project
+        var hits = emptyList<Location>()
+        job(after = {
+            val dialog = AlertDialog.Builder(this).setTitle("Ошибки и предупреждения · ${root.name}")
+                .setNegativeButton("Закрыть",null)
+                .setNeutralButton("Копировать журнал") { _,_ ->
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Base",snapshot))
+                }
+            if (hits.isEmpty()) dialog.setMessage("В журнале нет ссылок на строки проекта")
+            else dialog.setItems(hits.map { it.toString() }.toTypedArray()) { _,i -> jump(hits[i]) }
+            dialog.show()
+        }) { hits = locations(root,snapshot) }
+    }
+
+    private fun toolsMenu() {
+        AlertDialog.Builder(this).setTitle(project.name)
+            .setItems(arrayOf("Дерево проекта","Поиск по проекту","Ошибки и предупреждения",
+                "Сохранить и перезапустить проект","Перейти к строке","Экспорт ZIP")) { _,i ->
+                when (i) {
+                    0 -> projectTree(project,::openAsset,::browse,::projectQuery)
+                    1 -> projectQuery()
+                    2 -> command("errors")
+                    3 -> command("restart")
+                    4 -> promptName("Строка","1") { command("goto $it") }
+                    5 -> command("zip")
+                }
+            }.show()
+    }
+
     private fun browse(dir: File = project) {
-        val files = dir.listFiles().orEmpty().filter {
-            it.name != ".git" && !java.nio.file.Files.isSymbolicLink(it.toPath())
-        }.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name })
+        val files = dir.visibleChildren()
         val parent = dir != project
         val items = (if (parent) listOf("↑  Наверх") else emptyList()) +
             files.map { if (it.isDirectory) "▸  ${it.name}/" else it.name }
@@ -196,11 +284,7 @@ class MainActivity : Activity() {
                 else {
                     val file = files[if (parent) i-1 else i]
                     if (file.isDirectory) browse(file)
-                    else if (file.extension.lowercase() in modelTypes) graphics(file.relativeTo(project).invariantSeparatorsPath)
-                    else if (file.extension.lowercase() in imageTypes) showAsset(file)
-                    else if (file.extension.lowercase() in setOf("zip","whl","wasm","bin","so","apk","mp3","ogg","wav","mp4","ttf"))
-                        Toast.makeText(this,"${file.name} · ${file.length()} байт",Toast.LENGTH_LONG).show()
-                    else command("open " + file.relativeTo(project).path)
+                    else openAsset(file)
                 }
             }.setPositiveButton("+ Файл") { _,_ ->
                 val field = EditText(this).apply { hint = "main.py"; setSingleLine() }
@@ -350,6 +434,7 @@ class MainActivity : Activity() {
 
     private fun launchEntry(folder: File, name: String) {
         closePreview()
+        editor.hideSuggestions()
         when (name.substringAfterLast('.')) {
             "py" -> syncPackages(folder, name)
             in sources -> dependencies(folder,name,run=true)
@@ -357,7 +442,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private val help = """deps sync · deps sync --offline · deps list · deps check
+    private val help = """grep TEXT · errors · restart
+deps sync · deps sync --offline · deps list · deps check
 gpu · model PATH · webgl NAME · js install three · history
 projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
@@ -447,7 +533,7 @@ cache info · cache clear"""
                     }, 1)
                 } }.show()
         }
-        button("Файлы") { browse() }
+        button("Файлы") { projectTree(project,::openAsset,::browse,::projectQuery) }
         button("Сохранить") { command("save") }
         runButton = button("▶ Пуск") {
             when {
@@ -509,14 +595,19 @@ cache info · cache clear"""
             runCatching { browse(project.inside("assets").apply { mkdirs() }) }
                 .onFailure { log(it.toString()) }
         }
-        tool("Экспорт ZIP") { command("zip") }
+        tool("IDE") { toolsMenu() }
         column.addView(studio)
         tabs = EditorTabs(this) { command("open $it") }
-        column.addView(tabs,LinearLayout.LayoutParams(-1,-2))
+        val strip = FrameLayout(this)
+        strip.addView(tabs,FrameLayout.LayoutParams(-1,-2))
+        column.addView(strip,LinearLayout.LayoutParams(-1,-2))
         pane = FrameLayout(this)
         column.addView(pane, LinearLayout.LayoutParams(-1, 0, 3f))
         editor = CodeEditor(this)
         pane.addView(editor)
+        strip.addView(completionStrip(editor,tabs),FrameLayout.LayoutParams(-1,-2))
+        editor.setOnFocusChangeListener { _, focused -> if (!focused) editor.hideSuggestions() }
+        runButton.setOnLongClickListener { command("restart"); true }
         val scroll = ScrollView(this)
         console = scroll
         output = TextView(this).apply {
@@ -609,7 +700,7 @@ cache info · cache clear"""
             closePreview()
             approval = null
             val switched = project != folder || opened.isEmpty()
-            if (switched) showConsole(true)
+            if (switched) { logStart = output.length(); showConsole(true) }
             header.text = "BASE    /    ${folder.name}"
             original = content
             opened = name
@@ -642,6 +733,7 @@ cache info · cache clear"""
             return
         }
         if (line == "fullscreen") { expandPreview(); return }
+        if (line == "restart" && python != null) python?.stop()
         if (busy) { log("Дождитесь завершения операции"); return }
         if (!accepted && line.substringBefore(' ') in setOf("new","webgl","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
@@ -684,7 +776,19 @@ cache info · cache clear"""
             }
             "history" -> log(history.joinToString("\n"))
             "help" -> log(help)
-            "clear" -> output.text = ""
+            "clear" -> { output.text = ""; logStart = 0 }
+            "errors" -> problems()
+            "grep" -> if (arg.isBlank()) projectQuery() else {
+                query = arg
+                if (dirty()) AlertDialog.Builder(this).setTitle("Сохранить перед поиском?")
+                    .setPositiveButton("Сохранить") { _,_ -> saveThen { results(ProjectSearch(folder,arg),arg) } }
+                    .setNegativeButton("Отмена",null).show()
+                else results(ProjectSearch(folder,arg),arg)
+            }
+            "restart" -> {
+                closePreview()
+                if (dirty()) saveThen { command("start") } else command("start")
+            }
             "projects" -> log(store.projects.list().orEmpty().joinToString())
             "new" -> job { select(store.create(arg) { it.resolve("main.js").createNewFile() }) }
             "use" -> job { select(store.projects.inside(arg).also { require(it.isDirectory && '/' !in arg) }) }
