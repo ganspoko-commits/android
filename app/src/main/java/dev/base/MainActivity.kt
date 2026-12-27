@@ -56,16 +56,15 @@ class MainActivity : Activity() {
         val name = path.text.toString()
         val code = editor.text.toString()
         val save = {
-            job {
-                folder.inside(name).replaceFrom(code.byteInputStream())
-                remember(folder,name)
-                runOnUiThread {
+            job(after = {
                     original = code
                     opened = name
                     draft.delete()
                     log("✓ $name")
                     if (!dirty()) next()
-                }
+            }) {
+                folder.inside(name).replaceFrom(code.byteInputStream())
+                remember(folder,name)
             }
         }
         val destination = runCatching { folder.inside(name) }.getOrElse { log("Проверьте путь"); return }
@@ -149,18 +148,25 @@ pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
 pkg sync · pkg list · pkg use FILE.whl · export PATH · clear
 tree · backup PATH · restore NAME
-cp SRC DST · crc32 PATH"""
+cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
 
-    private fun log(msg: String) = runOnUiThread { output.append("$msg\n") }
+    private fun log(msg: String) = runOnUiThread {
+        output.append("$msg\n")
+    }
 
-    private fun job(action: () -> Unit) {
+    private fun job(after: () -> Unit = {}, action: () -> Unit) {
         if (busy) { log("Дождитесь завершения операции"); return }
         busy = true
         progress.visibility = View.VISIBLE
         worker.execute {
-            try { action() }
-            catch (e: Exception) { log(e.toString()) }
-            finally { runOnUiThread { busy = false; progress.visibility = View.INVISIBLE } }
+            val result = runCatching { action() }
+            runOnUiThread {
+                busy = false
+                if (!isDestroyed) {
+                    progress.visibility = View.INVISIBLE
+                    result.fold({ after() }, { log(it.toString()) })
+                }
+            }
         }
     }
 
@@ -207,14 +213,15 @@ cp SRC DST · crc32 PATH"""
         button("Сохранить") { command("save") }
         button("▶ Пуск") { command("run") }
         button("•••") {
-            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Команды","Очистить вывод")
+            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Очистить вывод")
             AlertDialog.Builder(this).setItems(actions) { _, i ->
                 when (i) {
                     0 -> closePreview()
                     1 -> command("pkg sync")
                     2 -> command("pkg list")
                     3 -> command("export " + path.text)
-                    4 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
+                    4 -> command("zip")
+                    5 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
                     else -> command("clear")
                 }
             }.show()
@@ -257,19 +264,21 @@ cp SRC DST · crc32 PATH"""
             contentDescription = "Terminal"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
+        fun submit() {
+            val line = shell.text.toString().trim()
+            if (line.isEmpty() || busy) return
+            shell.setText("")
+            command(line)
+        }
         shell.setOnEditorActionListener { _, _, event ->
-            if (event == null || event.action == KeyEvent.ACTION_DOWN) {
-                val line = shell.text.toString().trim()
-                shell.setText("")
-                command(line)
-            }
+            if (event == null || event.action == KeyEvent.ACTION_DOWN) submit()
             true
         }
         val terminal = LinearLayout(this)
         terminal.addView(shell,LinearLayout.LayoutParams(0,-2,1f))
         terminal.addView(Button(this).apply {
             text = "↵"
-            setOnClickListener { shell.onEditorAction(EditorInfo.IME_ACTION_SEND) }
+            setOnClickListener { submit() }
         })
         column.addView(terminal)
         store.projects.resolve("local").mkdirs()
@@ -308,7 +317,7 @@ cp SRC DST · crc32 PATH"""
 
     private fun command(line: String, accepted: Boolean = false) {
         if (busy) { log("Дождитесь завершения операции"); return }
-        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git")) {
+        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git","unzip","zip")) {
             switch { command(line,true) }
             return
         }
@@ -398,6 +407,11 @@ cp SRC DST · crc32 PATH"""
                     log("Байт: " + NativeCore.importFile(resolver,src,target))
                 }
             }
+            "zip" -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE,folder.name + ".zip")
+            },4)
+            "unzip" -> job { folder.inside(arg).inputStream().use { select(store.importProject(it)) } }
             "export" -> {
                 prefs.edit().putString("export",arg).apply()
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -415,6 +429,12 @@ cp SRC DST · crc32 PATH"""
         val uri = data?.data ?: return
         val folder = project
         job {
+            if (request == 4) {
+                val dest = requireNotNull(contentResolver.openOutputStream(uri,"wt"))
+                exportProject(folder,dest)
+                log("Проект ${folder.name} сохранён в ZIP")
+                return@job
+            }
             if (request == 3) {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 prefs.edit().putString("tree",uri.toString()).apply()
@@ -431,14 +451,7 @@ cp SRC DST · crc32 PATH"""
             } ?: "import.bin"
             require('/' !in name)
             if (name.endsWith(".zip",true)) {
-                var dir = store.create("zip-" + System.currentTimeMillis()) { stage ->
-                    requireNotNull(contentResolver.openInputStream(uri)).use { unpack(it,stage) }
-                }
-                val child = dir.listFiles()?.singleOrNull()
-                if (child != null && child.isDirectory) {
-                    val target = store.projects.resolve(dir.name + "-root")
-                    if (child.renameTo(target)) { dir.delete(); dir = target }
-                }
+                val dir = requireNotNull(contentResolver.openInputStream(uri)).use { store.importProject(it) }
                 if (dir.resolve("manifest.json").isFile) {
                     val archiveName = dir.name + ".zip"
                     NativeCore.importFile(contentResolver,uri,dir.inside(archiveName))
@@ -475,6 +488,7 @@ cp SRC DST · crc32 PATH"""
     }
 
     override fun onPause() {
+        if (!dirty() && opened.isNotEmpty()) draft.delete()
         if (dirty()) {
             val code = editor.text.toString()
             prefs.edit().putString("draftProject",project.name).putString("draftPath",path.text.toString()).apply()

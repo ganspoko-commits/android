@@ -16,7 +16,8 @@ def shell(cmd):
     return adb("shell", cmd).decode().strip()
 
 def put(name, data):
-    adb("shell", "-T", f"run-as {app} tee {project}{name}", data=data)
+    received = adb("shell", "-T", f"run-as {app} tee {project}{name}", data=data)
+    assert received == data, (name,len(received),len(data))
 
 def wait_for(label, field=False):
     for _ in range(14):
@@ -41,7 +42,10 @@ def tap(label, field=False):
 def command(text):
     tap("shell", True)
     shell("input text " + text.replace(" ", "%s"))
-    shell("input keyevent ENTER")
+    field = wait_for("shell", True)
+    print("entered", field.get("text"), flush=True)
+    assert field.get("text") == text
+    tap("↵")
     time.sleep(1)
     if "mInputShown=true" in shell("dumpsys input_method"):
         shell("input keyevent BACK")
@@ -69,6 +73,7 @@ print("PYTHON_RUST_OK")
     put("main.js", b"""const m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
 console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));""")
     command("pkg install demolib-1.0-py3-none-any.whl")
+    wait_for("demolib-1.0-py3-none-any.whl")
     assert shell(f"run-as {app} cat files/packages/demolib/active") == "demolib-1.0-py3-none-any.whl"
     shell(f"am force-stop {app}")
     launch()
@@ -83,6 +88,18 @@ console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));""")
     tap("Пуск")
     wait_for("JS_WASM_OK")
     print("JS_WASM_OK", flush=True)
+    zip_data = io.BytesIO()
+    with zipfile.ZipFile(zip_data, "w") as archive:
+        archive.writestr("demo/main.py", "print(123456)")
+    put("demo.zip", zip_data.getvalue())
+    command("unzip demo.zip")
+    wait_for("print(123456)")
+    print("ZIP_OK", flush=True)
 except Exception:
+    shell("uiautomator dump /sdcard/base.xml")
+    for node in ET.fromstring(adb("exec-out", "cat", "/sdcard/base.xml")).iter("node"):
+        if node.get("text"):
+            print("UI", node.get("text"))
+    print(shell(f"run-as {app} ls -lR files/projects"))
     print(shell("logcat -d -t 350 AndroidRuntime:E python.stderr:E chromium:E '*:S'"))
     raise

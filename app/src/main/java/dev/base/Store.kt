@@ -131,3 +131,28 @@ class Modules(private val root: File) {
         return dir.inside("versions/" + token(dir.inside("active").readText()))
     }
 }
+
+fun exportProject(folder: File, output: OutputStream) {
+    java.util.zip.ZipOutputStream(output.buffered()).use { zip ->
+        folder.walkTopDown().onEnter {
+            it.name != ".git" && !Files.isSymbolicLink(it.toPath())
+        }.onFail { _, error -> throw error }.forEach { file ->
+            if (file == folder || file.name == ".git" || Files.isSymbolicLink(file.toPath())) return@forEach
+            val relative = file.relativeTo(folder).invariantSeparatorsPath
+            val suffix = if (file.isDirectory) "/" else ""
+            zip.putNextEntry(java.util.zip.ZipEntry("${folder.name}/$relative$suffix"))
+            if (file.isFile) file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
+    }
+}
+
+fun Store.importProject(input: InputStream): File {
+    val target = create("zip-" + System.currentTimeMillis()) { stage -> unpack(input,stage) }
+    val child = target.listFiles()?.singleOrNull()
+    if (child == null || !child.isDirectory) return target
+    val root = projects.resolve(target.name + "-root")
+    if (!child.renameTo(root)) return target
+    target.delete()
+    return root
+}

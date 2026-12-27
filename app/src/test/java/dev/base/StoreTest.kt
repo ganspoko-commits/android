@@ -107,4 +107,20 @@ class StoreTest {
         assertEquals(listOf("six"),deps.missing)
         assertEquals(listOf("other>=2","-r nested.txt"),deps.manual)
     }
+
+    @Test fun projectZipRoundTrip() {
+        val store = Store(dir.root)
+        val project = store.create("demo") {
+            it.resolve("src/empty").mkdirs()
+            it.resolve("src/data.bin").writeBytes(byteArrayOf(0,1,-1))
+            it.resolve(".git").mkdir()
+            it.resolve(".git/config").writeText("private")
+        }
+        val output = ByteArrayOutputStream()
+        exportProject(project, output)
+        val restored = store.importProject(output.toByteArray().inputStream())
+        assertArrayEquals(byteArrayOf(0,1,-1),restored.inside("src/data.bin").readBytes())
+        assertTrue(restored.inside("src/empty").isDirectory)
+        assertFalse(restored.resolve(".git").exists())
+    }
 }
