@@ -24,7 +24,10 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("session", MODE_PRIVATE) }
     private lateinit var project: File
     private lateinit var path: EditText
-    private lateinit var editor: EditText
+    private lateinit var editor: CodeEditor
+    private lateinit var tabs: EditorTabs
+    private val indexes by lazy { cacheDir.resolve("lines") }
+    private var query = ""
     private lateinit var output: TextView
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
@@ -59,6 +62,8 @@ class MainActivity : Activity() {
         val code = editor.text.toString()
         val save = {
             job(after = {
+                    tabs.select(folder.name,name,editor.selectionStart)
+                    editor.languageFor(name)
                     original = code
                     opened = name
                     draft.delete()
@@ -74,6 +79,35 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Заменить $name?")
                 .setPositiveButton("Заменить") { _,_ -> save() }.setNegativeButton("Отмена",null).show()
         } else save()
+    }
+
+    private fun search() {
+        closePreview()
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,0,32,0) }
+        val term = EditText(this).apply { hint = "Найти"; setSingleLine(); setText(query); selectAll() }
+        val replacement = EditText(this).apply { hint = "Заменить на"; setSingleLine() }
+        val status = TextView(this)
+        form.addView(term)
+        form.addView(replacement)
+        form.addView(status)
+        val dialog = AlertDialog.Builder(this).setTitle("Поиск с учётом регистра").setView(form)
+            .setPositiveButton("Найти",null).setNeutralButton("Заменить все",null)
+            .setNegativeButton("Закрыть",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                query = term.text.toString()
+                if (editor.findNext(query)) dialog.dismiss() else status.text = "Совпадений нет"
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                query = term.text.toString()
+                if (query.isNotEmpty() && editor.text.contains(query)) {
+                    val updated = editor.text.toString().replace(query,replacement.text.toString())
+                    editor.text.replace(0,editor.length(),updated)
+                    dialog.dismiss()
+                } else status.text = "Совпадений нет"
+            }
+        }
+        dialog.show()
     }
 
     private fun browse(dir: File = project) {
@@ -179,7 +213,9 @@ pkg sync [--offline] · pkg check · pkg list · pkg freeze
 pkg use FILE.whl · pkg remove NAME · pkg migrate · export PATH · clear
 inspect · start · run PATH · pwd · mkdir DIR · cat PATH
 tree · backup PATH · restore NAME
-cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
+cp SRC DST · crc32 PATH · zip · unzip FILE.zip
+find TEXT · next · goto N · lines PATH · line N PATH
+cache info · cache clear"""
 
     private fun log(msg: String) = runOnUiThread {
         output.append("$msg\n")
@@ -272,17 +308,19 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
             setSingleLine()
         }
         path = field("Путь к файлу")
-        column.addView(path)
+        val fileRow = LinearLayout(this)
+        fileRow.addView(path,LinearLayout.LayoutParams(0,-2,1f))
+        fileRow.addView(Button(this).apply {
+            text = "Поиск"
+            isAllCaps = false
+            setOnClickListener { search() }
+        })
+        column.addView(fileRow)
+        tabs = EditorTabs(this) { command("open $it") }
+        column.addView(tabs,LinearLayout.LayoutParams(-1,-2))
         pane = FrameLayout(this)
         column.addView(pane, LinearLayout.LayoutParams(-1, 0, 3f))
-        editor = field("Вставьте код").apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setSingleLine(false)
-            setPadding(20,18,20,18)
-            gravity = Gravity.TOP
-            setHorizontallyScrolling(true)
-            setBackgroundColor(0xff192331.toInt())
-        }
+        editor = CodeEditor(this)
         pane.addView(editor)
         val scroll = ScrollView(this)
         output = TextView(this).apply {
@@ -341,7 +379,10 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
             opened = name
             project = folder
             path.setText(if (recover) prefs.getString("draftPath",name) else name)
+            val cursor = tabs.select(folder.name,name,editor.selectionStart)
+            editor.languageFor(name)
             editor.setText(text)
+            editor.setSelection(cursor.coerceIn(0,text.length))
             if (recover) log("Черновик восстановлен") else draft.delete()
             if (deps.isNotBlank()) log(deps)
             remember(folder, name)
@@ -383,6 +424,36 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
             "ls" -> job {
                 val dir = if (arg.isBlank()) folder else folder.inside(arg)
                 log(dir.listFiles().orEmpty().joinToString("\n") { it.name + if (it.isDirectory) "/" else "" })
+            }
+            "find","next" -> {
+                closePreview()
+                if (line.startsWith("find ")) query = arg
+                if (!editor.findNext(query)) log("Совпадений нет")
+            }
+            "goto" -> {
+                closePreview()
+                if (!editor.goTo(arg.toIntOrNull() ?: 0)) log("Нет строки $arg")
+            }
+            "lines","line" -> job {
+                val count = line.startsWith("lines ")
+                val number = if (count) 0L else arg.substringBefore(' ').toLong()
+                require(count || (number > 0 && ' ' in arg)) { "line N PATH" }
+                val file = folder.inside(if (count) arg else arg.substringAfter(' '))
+                val (text,hit) = NativeCore.indexed(file,indexes,number)
+                log((if (hit) "Кеш" else "Индекс создан") + " · $text")
+            }
+            "cache" -> job {
+                when (arg) {
+                    "info" -> {
+                        val files = indexes.listFiles().orEmpty()
+                        log("Индексов: ${files.size} · ${files.sumOf { it.length() }} байт")
+                    }
+                    "clear" -> {
+                        indexes.listFiles().orEmpty().filter { it.isFile }.forEach { check(it.delete()) }
+                        log("Кеш индексов очищен")
+                    }
+                    else -> log("cache info · cache clear")
+                }
             }
             "pwd" -> log(folder.path)
             "mkdir" -> job { require(folder.inside(arg).mkdirs()) { "Не удалось создать $arg" } }
@@ -618,6 +689,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     override fun onDestroy() {
         python?.stop()
         closePreview()
+        editor.dispose()
         worker.shutdown()
         super.onDestroy()
     }

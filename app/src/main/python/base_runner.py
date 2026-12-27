@@ -7,7 +7,9 @@ import traceback
 from pathlib import Path
 
 
-def run(root, entry, packages, output, native_dir=None):
+def run(root, entry, packages, output, native_dir=None, line_cache=None):
+    if line_cache:
+        os.environ["BASE_LINE_CACHE"] = line_cache
     if native_dir:
         os.environ["BASE_CORE_LIBRARY"] = os.path.join(native_dir, "libbase_core.so")
         import base_core

@@ -26,7 +26,7 @@ class PythonService : Service() {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                     val ok = Python.getInstance().getModule("base_runner").callAttr(
                         "run", folder.path, entry, environment(filesDir,folder).path,
-                        pipe.fd, applicationInfo.nativeLibraryDir
+                        pipe.fd, applicationInfo.nativeLibraryDir, cacheDir.resolve("lines").path
                     ).toBoolean()
                     if (ok) "Python завершён" else "Ошибка выполнения Python"
                 } catch (error: Throwable) {

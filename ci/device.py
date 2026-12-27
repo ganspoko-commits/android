@@ -40,6 +40,8 @@ while True:
 """)
     put("main.py", b"""import base_core, demolib
 assert demolib.number == 42
+assert base_core.line_count("loop.py") == 5
+assert base_core.line("loop.py", 3) == "while True:"
 base_core.copy("main.py", "copy.py")
 assert base_core.crc32("copy.py") == base_core.crc32("main.py")
 print("PYTHON_" + "RUST_OK")

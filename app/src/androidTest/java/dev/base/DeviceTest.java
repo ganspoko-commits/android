@@ -104,8 +104,33 @@ public class DeviceTest extends Instrumentation {
             waitUntil("wheel", () -> new File(files, "environments/local/active.json").isFile());
             return;
         }
+        command("lines loop.py");
+        waitText("Индекс создан · Строк: 5");
+        command("line 3 loop.py");
+        waitText("Кеш · while True:");
+        command("cache clear");
+        waitText("Кеш индексов очищен");
         command("open loop.py");
-        waitText("while True:");
+        waitText("time.sleep(0.1)");
+        waitUntil("Python syntax highlighting", () -> {
+            AtomicReference<Boolean> colored = new AtomicReference<>(false);
+            runOnMainSync(() -> {
+                EditText code = (EditText) find(root, v -> "Code".equals(v.getContentDescription()));
+                colored.set(code.getText().getSpans(0,code.length(),android.text.style.ForegroundColorSpan.class).length > 0);
+            });
+            return colored.get();
+        });
+        command("find sleep");
+        AtomicReference<String> selection = new AtomicReference<>();
+        runOnMainSync(() -> {
+            EditText code = (EditText) find(root, v -> "Code".equals(v.getContentDescription()));
+            selection.set(text(code).substring(code.getSelectionStart(),code.getSelectionEnd()));
+        });
+        if (!"sleep".equals(selection.get())) throw new AssertionError("Search: " + selection.get());
+        command("open trust.py");
+        waitText("TRUST_");
+        runOnMainSync(() -> find(root, v -> "tab:loop.py".equals(v.getContentDescription())).performClick());
+        waitText("time.sleep(0.1)");
         launchPython();
         waitText("STREAM_STARTED");
         tap("Стоп");

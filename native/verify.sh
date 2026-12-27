@@ -8,7 +8,7 @@ apk=app/build/outputs/apk/debug/app-debug.apk
 for abi in arm64-v8a x86_64; do
     unzip -p "$apk" "lib/$abi/libbase_core.so" > "native/target/$abi.so"
     readelf --dyn-syms --wide "native/target/$abi.so" > "native/target/$abi.symbols"
-    for symbol in base_copy base_crc32 Java_dev_base_NativeCore_copy Java_dev_base_NativeCore_crc32; do
+    for symbol in base_index base_line Java_dev_base_NativeCore_indexFile Java_dev_base_NativeCore_lineOffset base_copy base_crc32 Java_dev_base_NativeCore_copy Java_dev_base_NativeCore_crc32; do
         grep -w "$symbol" "native/target/$abi.symbols"
     done
     unzip -Z1 "$apk" "lib/$abi/libpython3.12.so"
