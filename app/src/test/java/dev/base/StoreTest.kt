@@ -95,4 +95,16 @@ class StoreTest {
             assertEquals("42",out.readText().trim())
         }
     }
+
+    @Test fun detectRequirements() {
+        val project = dir.newFolder()
+        val packages = Wheels(dir.newFolder())
+        project.resolve("requirements.txt").writeText("Demo-Lib==1.0 # test\nsix\nsix\nother>=2\n-r nested.txt")
+        val name = "demo_lib-1.0-py3-none-any.whl"
+        project.resolve(name).replaceFrom(archive("demo_lib-1.0.dist-info/METADATA" to "Name: demo-lib"))
+        packages.install(name,project)
+        val deps = packages.check(project)
+        assertEquals(listOf("six"),deps.missing)
+        assertEquals(listOf("other>=2","-r nested.txt"),deps.manual)
+    }
 }

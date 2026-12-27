@@ -8,6 +8,10 @@ import java.util.zip.ZipFile
 import org.json.JSONObject
 
 class Wheels(val root: File) {
+    private fun fetch(url: URL) = url.openConnection().apply {
+        connectTimeout = 15000
+        readTimeout = 30000
+    }.getInputStream()
     private val pattern = Regex("([A-Za-z0-9_][A-Za-z0-9_.]*)-([A-Za-z0-9.+!_]+)-(?:py2\\.)?py3-none-any[.]whl")
     fun list() = root.listFiles().orEmpty().filter { it.isDirectory }.joinToString("\n") { pkg ->
         val active = pkg.resolve("active").takeIf { it.isFile }?.readText()
@@ -23,7 +27,7 @@ class Wheels(val root: File) {
         }
         require(spec.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]*(==[a-zA-Z0-9.+!_]+)?")))
         val path = spec.replace("==","/")
-        val response = URL("https://pypi.org/pypi/$path/json").readText()
+        val response = fetch(URL("https://pypi.org/pypi/$path/json")).bufferedReader().use { it.readText() }
         val files = JSONObject(response).getJSONArray("urls")
         for (i in 0 until files.length()) {
             val item = files.getJSONObject(i)
@@ -34,7 +38,7 @@ class Wheels(val root: File) {
             val tmp = File.createTempFile("wheel", null, root)
             try {
                 val digest = MessageDigest.getInstance("SHA-256")
-                DigestInputStream(url.openStream(), digest).use { tmp.replaceFrom(it) }
+                DigestInputStream(fetch(url), digest).use { tmp.replaceFrom(it) }
                 require(digest.digest().joinToString("") { "%02x".format(it) } ==
                     item.getJSONObject("digests").getString("sha256"))
                 return activate(name, tmp)

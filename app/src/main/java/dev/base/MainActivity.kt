@@ -4,6 +4,8 @@ import android.app.*
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.net.Uri
@@ -30,11 +32,122 @@ class MainActivity : Activity() {
     private var browser: WebView? = null
     private val worker = Executors.newSingleThreadExecutor()
     private var busy = false
+    private var opened = ""
+    private var original = ""
+    private lateinit var header: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var shell: EditText
+    private val draft by lazy { filesDir.resolve("editor/draft") }
+
+    private fun dirty() = opened.isNotEmpty() &&
+        (opened != path.text.toString() || original != editor.text.toString())
+
+    private fun switch(action: () -> Unit) {
+        if (!dirty()) return action()
+        AlertDialog.Builder(this).setTitle("Оставить изменения?")
+            .setMessage("При переходе без сохранения правки будут потеряны.")
+            .setPositiveButton("Сохранить") { _,_ -> saveThen(action) }
+            .setNeutralButton("Без сохранения") { _,_ -> action() }
+            .setNegativeButton("Отмена",null).show()
+    }
+
+    private fun saveThen(next: () -> Unit) {
+        val folder = project
+        val name = path.text.toString()
+        val code = editor.text.toString()
+        val save = {
+            job {
+                folder.inside(name).replaceFrom(code.byteInputStream())
+                remember(folder,name)
+                runOnUiThread {
+                    original = code
+                    opened = name
+                    draft.delete()
+                    log("✓ $name")
+                    if (!dirty()) next()
+                }
+            }
+        }
+        val destination = runCatching { folder.inside(name) }.getOrElse { log("Проверьте путь"); return }
+        if (name != opened && destination.exists()) {
+            AlertDialog.Builder(this).setTitle("Заменить $name?")
+                .setPositiveButton("Заменить") { _,_ -> save() }.setNegativeButton("Отмена",null).show()
+        } else save()
+    }
+
+    private fun browse(dir: File = project) {
+        val files = dir.listFiles().orEmpty().filter {
+            it.name != ".git" && !java.nio.file.Files.isSymbolicLink(it.toPath())
+        }.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name })
+        val parent = dir != project
+        val items = (if (parent) listOf("↑  Наверх") else emptyList()) +
+            files.map { if (it.isDirectory) "▸  ${it.name}/" else it.name }
+        AlertDialog.Builder(this).setTitle(dir.name)
+            .setItems(items.toTypedArray()) { _, i ->
+                if (parent && i == 0) browse(dir.parentFile!!)
+                else {
+                    val file = files[if (parent) i-1 else i]
+                    if (file.isDirectory) browse(file)
+                    else if (file.extension.lowercase() in setOf("zip","whl","png","jpg","wasm","bin","so","apk"))
+                        log("${file.name} · ${file.length()} байт")
+                    else command("open " + file.relativeTo(project).path)
+                }
+            }.setPositiveButton("+ Файл") { _,_ ->
+                val field = EditText(this).apply { hint = "main.py"; setSingleLine() }
+                AlertDialog.Builder(this).setTitle("Новый файл").setView(field)
+                    .setPositiveButton("Создать") { _,_ ->
+                        val filename = field.text.toString()
+                        switch { job {
+                            val file = dir.inside(filename)
+                            file.parentFile!!.mkdirs()
+                            require(file.createNewFile()) { "Файл существует" }
+                            select(project,file.relativeTo(project).path)
+                        } }
+                    }.show()
+            }.show()
+    }
+
+    private fun newProject() {
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
+        val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
+        val options = listOf("main.py", "main.js", "index.html")
+        val type = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
+        }
+        form.addView(field)
+        form.addView(type)
+        AlertDialog.Builder(this).setTitle("Новый проект").setView(form)
+            .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
+                val name = field.text.toString().trim()
+                val entry = options[type.selectedItemPosition]
+                switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
+            }.show()
+    }
+
+    private fun syncPackages(folder: File) {
+        job {
+            val deps = wheels.check(folder)
+            log(deps.summary().ifBlank { "Нет недостающих пакетов в requirements.txt" })
+            if (deps.missing.isNotEmpty()) runOnUiThread {
+                AlertDialog.Builder(this).setTitle("Установить из PyPI?")
+                    .setMessage(deps.missing.joinToString("\n") + "\n\nВерсии изменятся для всех проектов.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Установить") { _,_ ->
+                        job {
+                            for (spec in deps.missing) {
+                                log("↓ $spec")
+                                log(wheels.install(spec,folder))
+                            }
+                            log(wheels.check(folder).summary().ifEmpty { "Готово" })
+                        }
+                    }.show()
+            }
+        }
+    }
     private val help = """projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
-pkg list · pkg use FILE.whl · export PATH · clear
+pkg sync · pkg list · pkg use FILE.whl · export PATH · clear
 tree · backup PATH · restore NAME
 cp SRC DST · crc32 PATH"""
 
@@ -43,10 +156,11 @@ cp SRC DST · crc32 PATH"""
     private fun job(action: () -> Unit) {
         if (busy) { log("Дождитесь завершения операции"); return }
         busy = true
+        progress.visibility = View.VISIBLE
         worker.execute {
             try { action() }
             catch (e: Exception) { log(e.toString()) }
-            finally { runOnUiThread { busy = false } }
+            finally { runOnUiThread { busy = false; progress.visibility = View.INVISIBLE } }
         }
     }
 
@@ -59,29 +173,57 @@ cp SRC DST · crc32 PATH"""
         }
         column.fitsSystemWindows = true
         setContentView(column)
+        header = TextView(this).apply {
+            setTextColor(0xff81e7c2.toInt())
+            textSize = 16f
+            setPadding(16,12,16,6)
+            setSingleLine()
+        }
+        column.addView(header)
         val bar = LinearLayout(this)
-        column.addView(HorizontalScrollView(this).apply { addView(bar) })
+        column.addView(bar)
         fun button(label: String, click: () -> Unit) {
             bar.addView(Button(this).apply {
                 text = label
+                textSize = 13f
                 isAllCaps = false
+                setPadding(0,0,0,0)
+                setTextColor(if (label.contains("Пуск")) 0xff81e7c2.toInt() else 0xffecf3ff.toInt())
                 setOnClickListener { click() }
-            })
+            }, LinearLayout.LayoutParams(0,-2,1f))
         }
-        button("Base / Проекты") {
+        button("Проекты") {
             val names = store.projects.list().orEmpty().sorted().toTypedArray()
-            AlertDialog.Builder(this).setItems(names) { _, i -> command("use " + names[i]) }.show()
+            AlertDialog.Builder(this).setTitle("Проекты").setItems(names) { _, i -> command("use " + names[i]) }
+                .setPositiveButton("+ Проект") { _,_ -> newProject() }
+                .setNeutralButton("Импорт") { _,_ -> switch {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }, 1)
+                } }.show()
         }
-        button("Импорт") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }, 1)
-        }
+        button("Файлы") { browse() }
         button("Сохранить") { command("save") }
         button("▶ Пуск") { command("run") }
-        button("Редактор") { closePreview() }
-        button("?") { log(help) }
+        button("•••") {
+            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Команды","Очистить вывод")
+            AlertDialog.Builder(this).setItems(actions) { _, i ->
+                when (i) {
+                    0 -> closePreview()
+                    1 -> command("pkg sync")
+                    2 -> command("pkg list")
+                    3 -> command("export " + path.text)
+                    4 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
+                    else -> command("clear")
+                }
+            }.show()
+        }
+        progress = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            visibility = View.INVISIBLE
+        }
+        column.addView(progress,LinearLayout.LayoutParams(-1,8))
         fun field(label: String) = EditText(this).apply {
             hint = label
             typeface = Typeface.MONOSPACE
@@ -93,7 +235,9 @@ cp SRC DST · crc32 PATH"""
         pane = FrameLayout(this)
         column.addView(pane, LinearLayout.LayoutParams(-1, 0, 3f))
         editor = field("Вставьте код").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine(false)
+            setPadding(20,18,20,18)
             gravity = Gravity.TOP
             setHorizontallyScrolling(true)
             setBackgroundColor(0xff192331.toInt())
@@ -108,7 +252,11 @@ cp SRC DST · crc32 PATH"""
         }
         scroll.addView(output)
         column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.4f))
-        val shell = field("$ help")
+        shell = field("$ Команда · help").apply {
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            contentDescription = "Terminal"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
         shell.setOnEditorActionListener { _, _, event ->
             if (event == null || event.action == KeyEvent.ACTION_DOWN) {
                 val line = shell.text.toString().trim()
@@ -117,24 +265,38 @@ cp SRC DST · crc32 PATH"""
             }
             true
         }
-        column.addView(shell)
+        val terminal = LinearLayout(this)
+        terminal.addView(shell,LinearLayout.LayoutParams(0,-2,1f))
+        terminal.addView(Button(this).apply {
+            text = "↵"
+            setOnClickListener { shell.onEditorAction(EditorInfo.IME_ACTION_SEND) }
+        })
+        column.addView(terminal)
         store.projects.resolve("local").mkdirs()
         project = store.projects.inside(prefs.getString("project","local")!!)
         if (!project.isDirectory) project = store.projects.resolve("local")
         log("Base · help — команды · ls — файлы")
-        job { select(project, prefs.getString("path", null)) }
+        job { select(project, prefs.getString("path", null), true) }
     }
 
-    private fun select(folder: File, preferred: String? = null) {
+    private fun select(folder: File, preferred: String? = null, restore: Boolean = false) {
         val info = runCatching { folder.describe() }.getOrElse { log(it.toString()); "Выберите файл" }
         val name = preferred ?: info.substringBefore('\n').takeUnless { it == "Выберите файл" } ?: "main.js"
         val file = folder.inside(name)
         val content = if (file.isFile) file.readText() else ""
+        val deps = wheels.check(folder).summary()
+        val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.name
+        val text = if (recover) draft.readText() else content
         runOnUiThread {
             closePreview()
+            header.text = "BASE    /    ${folder.name}"
+            original = content
+            opened = name
             project = folder
-            path.setText(name)
-            editor.setText(content)
+            path.setText(if (recover) prefs.getString("draftPath",name) else name)
+            editor.setText(text)
+            if (recover) log("Черновик восстановлен") else draft.delete()
+            if (deps.isNotBlank()) log(deps)
             remember(folder, name)
             log("[${folder.name}] $info")
         }
@@ -144,7 +306,12 @@ cp SRC DST · crc32 PATH"""
         prefs.edit().putString("project",folder.name).putString("path",name).apply()
     }
 
-    private fun command(line: String) {
+    private fun command(line: String, accepted: Boolean = false) {
+        if (busy) { log("Дождитесь завершения операции"); return }
+        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git")) {
+            switch { command(line,true) }
+            return
+        }
         val folder = project
         val arg = line.substringAfter(' ', "")
         val name = path.text.toString()
@@ -160,20 +327,13 @@ cp SRC DST · crc32 PATH"""
                 val dir = if (arg.isBlank()) folder else folder.inside(arg)
                 log(dir.listFiles().orEmpty().joinToString("\n") { it.name + if (it.isDirectory) "/" else "" })
             }
-            "save", "run" -> {
-                val code = editor.text.toString()
-                job {
-                    val file = folder.inside(name)
-                    file.replaceFrom(code.byteInputStream())
-                    remember(folder,name)
-                    log("✓ $name")
-                    if (line == "run") {
-                        require(file.extension in sources) { "Откройте HTML, JS или Python" }
-                        runOnUiThread {
-                            closePreview()
-                            if (file.extension == "py") confirmPython(folder, name)
-                            else browser = preview(this,folder,name,::log).also { pane.addView(it) }
-                        }
+            "save", "run" -> saveThen {
+                if (line == "run") {
+                    closePreview()
+                    when (name.substringAfterLast('.')) {
+                        "py" -> confirmPython(folder,name)
+                        in sources -> browser = preview(this,folder,name,::log).also { pane.addView(it) }
+                        else -> log("Откройте HTML, JS или Python")
                     }
                 }
             }
@@ -193,7 +353,7 @@ cp SRC DST · crc32 PATH"""
                     else -> log(help)
                 }
             }
-            "pkg" -> job {
+            "pkg" -> if (arg == "sync") syncPackages(folder) else job {
                 log(when {
                     arg == "list" -> wheels.list()
                     arg.startsWith("use ") -> wheels.activate(arg.drop(4))
@@ -290,6 +450,7 @@ cp SRC DST · crc32 PATH"""
                 require(!file.exists()) { "Файл существует. Создайте проект через new NAME" }
                 log("$name · ${NativeCore.importFile(contentResolver,uri,file)} байт")
                 if (file.extension == "whl") log("pkg install $name")
+                if (file.extension in sources) select(folder,name)
             }
         }
     }
@@ -311,6 +472,20 @@ cp SRC DST · crc32 PATH"""
     private fun closePreview() {
         browser?.let { pane.removeView(it); it.destroy() }
         browser = null
+    }
+
+    override fun onPause() {
+        if (dirty()) {
+            val code = editor.text.toString()
+            prefs.edit().putString("draftProject",project.name).putString("draftPath",path.text.toString()).apply()
+            runCatching { draft.replaceFrom(code.byteInputStream()) }.onFailure { log(it.toString()) }
+        }
+        super.onPause()
+    }
+
+    @Deprecated("Android back")
+    override fun onBackPressed() {
+        if (browser != null) closePreview() else super.onBackPressed()
     }
 
     override fun onDestroy() {
