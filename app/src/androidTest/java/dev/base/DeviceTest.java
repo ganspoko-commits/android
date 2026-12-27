@@ -78,10 +78,14 @@ public class DeviceTest extends Instrumentation {
 
     private void launchPython() throws Exception {
         tap("Пуск");
+        confirm("Запустить");
+    }
+
+    private void confirm(String choice) throws Exception {
         waitUntil("Python confirmation", () -> {
             AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
             if (window == null) return false;
-            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText("Запустить")) {
+            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText(choice)) {
                 if (node.isClickable()) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
             return false;
@@ -112,6 +116,24 @@ public class DeviceTest extends Instrumentation {
         waitText("Python завершён");
         waitText("▶ Пуск");
         waitText("PYTHON_RUST_OK");
+        command("open trust.py");
+        waitText("TRUST_");
+        tap("Пуск");
+        confirm("На сеанс");
+        waitText("TRUST_OK");
+        waitText("▶ Пуск");
+        runOnMainSync(() -> {
+            EditText terminal = (EditText) find(root, v -> "Terminal".equals(v.getContentDescription()));
+            terminal.setText("clear");
+        });
+        tap("↵");
+        tap("Пуск");
+        waitText("TRUST_OK");
+        waitText("▶ Пуск");
+        new File(files, "projects/local/changed.py").createNewFile();
+        tap("Пуск");
+        confirm("Отмена");
+        waitText("Проект или пакеты изменились");
         command("open main.js");
         waitText("new WebAssembly.Module");
         tap("Пуск");

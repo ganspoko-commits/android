@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
     private val worker = Executors.newSingleThreadExecutor()
+    private var approval: RunApproval? = null
+    private var approvalEpoch = 0L
     private var python: PythonSession? = null
     private lateinit var runButton: Button
     private var busy = false
@@ -143,7 +145,8 @@ class MainActivity : Activity() {
         }
     }
     private val help = """projects · new NAME · use NAME · ls [DIR]
-open PATH · save · run · stop · git clone HTTPS_URL NAME
+open PATH · save · run · stop · trust reset
+git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
 pkg sync · pkg list · pkg use FILE.whl · export PATH · clear
@@ -215,7 +218,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         button("Сохранить") { command("save") }
         runButton = button("▶ Пуск") { command(if (python == null) "run" else "stop") }
         button("•••") {
-            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Очистить вывод")
+            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Сбросить доверие Python","Очистить вывод")
             AlertDialog.Builder(this).setItems(actions) { _, i ->
                 when (i) {
                     0 -> closePreview()
@@ -224,6 +227,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
                     3 -> command("export " + path.text)
                     4 -> command("zip")
                     5 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
+                    6 -> command("trust reset")
                     else -> command("clear")
                 }
             }.show()
@@ -300,6 +304,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         val text = if (recover) draft.readText() else content
         runOnUiThread {
             closePreview()
+            approval = null
             header.text = "BASE    /    ${folder.name}"
             original = content
             opened = name
@@ -318,6 +323,12 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     }
 
     private fun command(line: String, accepted: Boolean = false) {
+        if (line == "trust reset") {
+            approvalEpoch++
+            approval = null
+            log("Доверие сброшено")
+            return
+        }
         if (line == "stop") {
             python?.stop() ?: closePreview()
             return
@@ -475,22 +486,57 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     }
 
     private fun confirmPython(folder: File, name: String) {
-        AlertDialog.Builder(this).setTitle("Доверяете коду и пакетам?")
-            .setMessage("Python имеет доступ ко всем данным приложения и сети. Запускайте только проверенный код.")
-            .setNegativeButton("Отмена",null).setPositiveButton("Запустить") { _,_ ->
-                if (busy) return@setPositiveButton
-                busy = true
-                runButton.text = "■ Стоп"
-                log("Python · $name")
-                val session = PythonSession(this,folder.name,name,{ output.append(it) }) { status ->
-                    busy = false
-                    python = null
-                    runButton.text = "▶ Пуск"
-                    if (!isDestroyed && status.isNotEmpty()) log(status)
-                }
-                python = session
-                session.start()
-            }.show()
+        val prior = approval
+        if (prior == null || prior.project != folder.name || prior.entry != name) {
+            approval = null
+            askPython(folder, name)
+        } else checkPython(folder, name, prior)
+    }
+
+    private fun checkPython(folder: File, name: String, prior: RunApproval?) {
+        val epoch = approvalEpoch
+        var current: RunApproval? = null
+        approval = null
+        log("Проверяю файлы проекта и пакеты…")
+        job(after = {
+            if (epoch != approvalEpoch) {
+                log("Проверка отменена")
+            } else if (dirty() || project != folder || path.text.toString() != name) {
+                log("Код изменился во время проверки. Повторите запуск.")
+            } else if (prior != null && prior != current) {
+                log("Проект или пакеты изменились")
+                askPython(folder, name)
+            } else {
+                approval = current
+                startPython(folder, name)
+            }
+        }) {
+            current = RunApproval.capture(folder, name, wheels.root)
+        }
+    }
+
+    private fun askPython(folder: File, name: String) {
+        AlertDialog.Builder(this).setTitle("Доверяете ${folder.name}/$name?")
+            .setMessage("Python имеет доступ ко всем данным приложения и сети. «На сеанс» разрешает повторный запуск, пока файлы проекта и пакеты не изменились. Проверка читает все эти файлы.")
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("На сеанс") { _,_ -> checkPython(folder,name,null) }
+            .setPositiveButton("Запустить") { _,_ -> startPython(folder,name) }
+            .show()
+    }
+
+    private fun startPython(folder: File, name: String) {
+        if (busy) return
+        busy = true
+        runButton.text = "■ Стоп"
+        log("Python · $name")
+        val session = PythonSession(this,folder.name,name,{ output.append(it) }) { status ->
+            busy = false
+            python = null
+            runButton.text = "▶ Пуск"
+            if (!isDestroyed && status.isNotEmpty()) log(status)
+        }
+        python = session
+        session.start()
     }
 
     private fun closePreview() {
@@ -511,6 +557,12 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
     @Deprecated("Android back")
     override fun onBackPressed() {
         if (browser != null) closePreview() else super.onBackPressed()
+    }
+
+    override fun onStop() {
+        approvalEpoch++
+        approval = null
+        super.onStop()
     }
 
     override fun onDestroy() {
