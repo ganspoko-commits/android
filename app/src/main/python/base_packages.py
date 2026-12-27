@@ -77,7 +77,7 @@ def imports(project, entry, known):
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             names.add(node.module.split(".")[0])
-    names -= sys.stdlib_module_names | {"base_core", "java", "android"}
+    names -= sys.stdlib_module_names | {"base_core", "base_bridge", "java", "android"}
     return sorted(name for name in names if canonicalize_name(name) not in known
                   and not any((d / name).is_dir() or (d / (name + ".py")).exists()
                               for d in (path.parent, project, project / "src")))

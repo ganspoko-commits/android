@@ -1,0 +1,7 @@
+{
+  "python": "worker.py",
+  "libraries": {
+    "math": {"version": "1.0", "source": "vendor/add.wasm", "entry": "add.wasm"},
+    "format": {"version": "1.0", "source": "vendor/format.js"}
+  }
+}

@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var approval: RunApproval? = null
     private var approvalEpoch = 0L
+    private var bridge: ProjectBridge? = null
     private var python: PythonSession? = null
     private lateinit var runButton: Button
     private var busy = false
@@ -288,16 +289,76 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dependencies(folder: File, entry: String, run: Boolean = false, offline: Boolean = false) {
+        lateinit var plan: Dependencies
+        var missing = emptyList<Library>()
+        var wheels = emptyList<String>()
+        fun proceed() {
+            if (!run) {
+                showConsole(true)
+                log("Зависимости готовы")
+                return
+            }
+            if (dirty() || project != folder || path.text.toString() != entry) return
+            val script = plan.python
+            if (script == null) {
+                browser = preview(this,folder,entry,::log).also { pane.addView(it) }
+                return
+            }
+            AlertDialog.Builder(this).setTitle("Разрешить Python и веб-проект?")
+                .setMessage("${folder.name}/$entry ↔ $script\nPython имеет доступ ко всем данным приложения и сети. Веб-код сможет вызывать функции обработчика. Разрешайте только доверенным проектам.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Подключить") { _,_ ->
+                    if (!busy && project == folder && !dirty()) {
+                        val channel = ProjectBridge(::log)
+                        bridge = channel
+                        browser = preview(this,folder,entry,::log,bridge=channel).also { pane.addView(it) }
+                        startPython(folder,script,channel)
+                    }
+                }.show()
+        }
+        fun install(online: Boolean) {
+            job(after = { proceed() }) {
+                require(online || missing.none { it.remote }) { "Для CDN требуется разрешение на загрузку" }
+                missing.forEach { lib ->
+                    lib.install(folder,online) { installThree(folder) }
+                    log("✓ ${lib.label}")
+                }
+                if (wheels.isNotEmpty()) log(packages.manage(folder,"sync",online=online))
+            }
+        }
+        job(after = {
+            if (missing.isEmpty() && wheels.isEmpty()) proceed()
+            else if (offline) install(false)
+            else {
+                val dialog = AlertDialog.Builder(this).setTitle("Зависимости · ${folder.name}")
+                    .setMessage((missing.map { it.label + "\n" + it.source.ifEmpty { "Встроено в APK" } } +
+                        wheels.map { "Python · $it" }).joinToString("\n"))
+                    .setNegativeButton("Отмена",null)
+                if (missing.none { it.remote }) dialog.setNeutralButton("Офлайн") { _,_ -> install(false) }
+                if (wheels.isNotEmpty() || missing.any { it.remote })
+                    dialog.setPositiveButton("Загрузить из сети") { _,_ -> install(true) }
+                dialog.show()
+            }
+        }) {
+            plan = Dependencies(folder)
+            missing = plan.missing
+            if (!run || plan.python != null)
+                wheels = packages.check(folder,plan.python ?: entry).missing
+        }
+    }
+
     private fun launchEntry(folder: File, name: String) {
         closePreview()
         when (name.substringAfterLast('.')) {
             "py" -> syncPackages(folder, name)
-            in sources -> browser = preview(this,folder,name,::log).also { pane.addView(it) }
+            in sources -> dependencies(folder,name,run=true)
             else -> log("Откройте HTML, JS или Python")
         }
     }
 
-    private val help = """gpu · model PATH · webgl NAME · js install three · history
+    private val help = """deps sync · deps sync --offline · deps list · deps check
+gpu · model PATH · webgl NAME · js install three · history
 projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
@@ -399,8 +460,8 @@ cache info · cache clear"""
             AlertDialog.Builder(this).setItems(actions) { _, i ->
                 when (i) {
                     0 -> closePreview()
-                    1 -> command("pkg sync")
-                    2 -> command("pkg list")
+                    1 -> command("deps sync")
+                    2 -> command("deps list")
                     3 -> command("export " + path.text)
                     4 -> command("zip")
                     5 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
@@ -473,6 +534,8 @@ cache info · cache clear"""
         }
         fun submit() {
             val raw = shell.text.toString()
+            if (bridge != null && raw == "fullscreen") { shell.setText(""); expandPreview(); return }
+            if (bridge != null && raw != "stop") return
             if (python != null && raw != "stop") {
                 if (python?.respond(raw) == true) shell.setText("")
                 return
@@ -578,6 +641,7 @@ cache info · cache clear"""
             python?.stop() ?: closePreview()
             return
         }
+        if (line == "fullscreen") { expandPreview(); return }
         if (busy) { log("Дождитесь завершения операции"); return }
         if (!accepted && line.substringBefore(' ') in setOf("new","webgl","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
@@ -595,6 +659,22 @@ cache info · cache clear"""
                     installThree(dir)
                     assets.open("graphics/main.js").use { dir.inside("main.js").replaceFrom(it) }
                 })
+            }
+            "deps" -> when (arg) {
+                "sync","sync --offline" -> dependencies(folder,name,offline=arg.endsWith("--offline"))
+                "list","check" -> {
+                    showConsole(true)
+                    job {
+                        val plan = Dependencies(folder)
+                        val report = plan.report()
+                        log("JS / WASM · base.json\n" + report.ifEmpty { "Нет объявленных библиотек" })
+                        if (folder.inside("lib/three/three.js").isFile) log("lib/three/three.js")
+                        plan.python?.let { log("Python ↔ Web · $it") }
+                        log(if (arg == "list") packages.manage(folder,"list")
+                            else packages.check(folder,plan.python ?: name).summary().ifEmpty { "Python · OK" })
+                    }
+                }
+                else -> log(help)
             }
             "js" -> job {
                 require(arg == "install three") { "js install three" }
@@ -669,7 +749,6 @@ cache info · cache clear"""
             } else saveThen {
                 if (line == "run") launchEntry(folder,name)
             }
-            "fullscreen" -> expandPreview()
             "module" -> job {
                 val value = arg.substringAfter(' ')
                 when (arg.substringBefore(' ')) {
@@ -854,20 +933,25 @@ cache info · cache clear"""
             .show()
     }
 
-    private fun startPython(folder: File, name: String) {
+    private fun startPython(folder: File, name: String, channel: ProjectBridge? = null) {
         if (busy) return
         busy = true
         showConsole(true)
-        shell.hint = "Ввод для Python"
+        shell.hint = if (channel == null) "Ввод для Python" else "Python ↔ Web · stop"
         runButton.text = "■ Стоп"
         log("Python · $name")
-        val session = PythonSession(this,folder.name,name,{ output.append(it) }) { status ->
+        val session = PythonSession(this,folder.name,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
+            if (channel != null) {
+                channel.close()
+                bridge = null
+            }
             busy = false
             python = null
             shell.hint = "$ Команда · help"
             runButton.text = "▶ Пуск"
             if (!isDestroyed && status.isNotEmpty()) log(status)
         }
+        if (channel != null) session.onReady = channel::bound
         python = session
         session.start()
     }
@@ -916,6 +1000,7 @@ cache info · cache clear"""
     }
 
     private fun closePreview() {
+        if (bridge != null) python?.stop()
         restoreLayout()
         browser?.let { pane.removeView(it); it.destroy() }
         browser = null

@@ -9,7 +9,7 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
-fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, graphics: Boolean = false): WebView {
+fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, graphics: Boolean = false, bridge: ProjectBridge? = null): WebView {
     // Distinct storage for every project and each installed module version.
     val key = root.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath + if (graphics) "/.viewer/" else ""
     val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
@@ -34,8 +34,12 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, 
             }
         }
         webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                if (url.startsWith(origin)) bridge?.page(view,origin)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest) =
-                !r.url.toString().startsWith(origin)
+                bridge != null || !r.url.toString().startsWith(origin)
 
             override fun shouldInterceptRequest(view: WebView, r: WebResourceRequest): WebResourceResponse {
                 return try {
@@ -60,7 +64,8 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, 
                         "woff2" -> "font/woff2"
                         else -> URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
                     }
-                    val input = if (asset != null) context.assets.open("graphics/$asset") else if (wrapper && !graphics) {
+                    val input = if (path == "__base/bridge.js") context.assets.open("bridge.js")
+                    else if (asset != null) context.assets.open("graphics/$asset") else if (wrapper && !graphics) {
                         val src = JSONObject.quote("/" + android.net.Uri.encode(entry, "/"))
                         "<!doctype html><meta charset=utf-8><script type=module>import $src</script>".byteInputStream()
                     } else root.inside(path).inputStream()

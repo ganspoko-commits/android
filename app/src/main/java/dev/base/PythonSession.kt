@@ -13,6 +13,7 @@ class PythonSession(
     private val output: (String) -> Unit,
     private val finished: (String) -> Unit
 ) : ServiceConnection {
+    var onReady: ((PythonSession) -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     private var bound = false
     private var closed = false
@@ -62,6 +63,7 @@ class PythonSession(
                 read.close()
                 throw e
             }
+            onReady?.invoke(this)
             thread(name = "python-output") {
                 val status = try {
                     ParcelFileDescriptor.AutoCloseInputStream(read).reader(Charsets.UTF_8).use { stream ->

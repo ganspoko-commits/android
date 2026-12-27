@@ -202,6 +202,18 @@ public class DeviceTest extends Instrumentation {
         tap("↵");
         waitText("Player=Nova");
         waitText("▶ Пуск");
+        command("unzip bridge.zip");
+        waitText("Подключение Python");
+        tap("Пуск");
+        confirm("Офлайн");
+        confirm("Подключить");
+        waitText("BRIDGE_OK 177318f5");
+        tap("Стоп");
+        waitText("▶ Пуск");
+        runOnMainSync(activity::onBackPressed);
+        command("deps check");
+        waitText("✓ math@1.0");
+        command("use local");
         command("gpu");
         waitText("GPU_CHECK");
         AtomicReference<View> unsupported = new AtomicReference<>();
