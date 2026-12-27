@@ -190,6 +190,31 @@ public class DeviceTest extends Instrumentation {
         command("mkdir assets");
         command("ls");
         waitText("assets/");
+        command("use local");
+        command("open dialog.py");
+        waitText("answer=input");
+        launchPython();
+        waitText("HeroName?");
+        runOnMainSync(() -> {
+            EditText field = (EditText) find(root, v -> "Terminal".equals(v.getContentDescription()));
+            field.setText("Nova");
+        });
+        tap("↵");
+        waitText("Player=Nova");
+        waitText("▶ Пуск");
+        command("game orbit-test");
+        waitText("function drawItem");
+        tap("Пуск");
+        waitText("Сцена загружена · 11");
+        runOnMainSync(activity::onBackPressed);
+        tap("Сцена");
+        confirm("+ Кристалл");
+        confirm("Сохранить");
+        waitText("Сцена сохранена");
+        tap("Пуск");
+        waitText("Сцена загружена · 12");
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
     }
 
     @Override public void onStart() {

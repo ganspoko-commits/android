@@ -36,6 +36,9 @@ try:
         archive.writestr("demolib-1.0.dist-info/METADATA", "Name: demolib\nVersion: 1.0\n")
     put("demolib-1.0-py3-none-any.whl", wheel.getvalue())
     put("trust.py", b'print("TRUST_" + "OK")')
+    put("dialog.py", b"""answer=input('Hero' + 'Name?')
+print('Player=' + answer)
+""")
     put("loop.py", b"""import time
 print("STREAM_" + "STARTED")
 while True:

@@ -1,0 +1,17 @@
+{
+  "format": "base-2d-v1",
+  "speed": 184,
+  "objects": [
+    {"type":"player","x":180,"y":450},
+    {"type":"crystal","x":60,"y":390},
+    {"type":"crystal","x":300,"y":360},
+    {"type":"crystal","x":180,"y":240},
+    {"type":"crystal","x":60,"y":120},
+    {"type":"crystal","x":300,"y":90},
+    {"type":"rock","x":120,"y":330},
+    {"type":"rock","x":240,"y":300},
+    {"type":"rock","x":180,"y":150},
+    {"type":"rock","x":60,"y":240},
+    {"type":"rock","x":300,"y":210}
+  ]
+}

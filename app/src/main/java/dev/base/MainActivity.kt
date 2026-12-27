@@ -32,6 +32,12 @@ class MainActivity : Activity() {
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
     private var fullScreen = false
+    private var isGame = false
+    private lateinit var console: ScrollView
+    private lateinit var terminal: LinearLayout
+    private lateinit var consoleButton: Button
+    private var consoleShown = true
+    private val history = mutableListOf<String>()
     private lateinit var column: LinearLayout
     private val worker = Executors.newSingleThreadExecutor()
     private var approval: RunApproval? = null
@@ -112,6 +118,79 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    private fun showConsole(visible: Boolean) {
+        consoleShown = visible
+        consoleButton.text = if (visible) "Скрыть" else "Консоль"
+        console.visibility = if (visible) View.VISIBLE else View.GONE
+        terminal.visibility = console.visibility
+    }
+
+    private fun newGame(name: String) {
+        switch { job { select(createGame(this,store,name),"game.js") } }
+    }
+
+    private fun editScene() {
+        if (busy) return
+        if (!isGame) {
+            promptName("Создать 2D-игру", "Orbit") { newGame(it) }
+            return
+        }
+        fun openScene() {
+            closePreview()
+            val folder = project
+            val scene = folder.inside("scene.json")
+            runCatching {
+                design(folder,org.json.JSONObject(scene.readText())) { json, play ->
+                    job(after = {
+                        if (opened == "scene.json") {
+                            original = json
+                            editor.setText(json)
+                        }
+                        log("Сцена сохранена")
+                        if (play) playGame()
+                    }) { scene.replaceFrom(json.byteInputStream()) }
+                }
+            }.onFailure { showConsole(true); log(it.toString()) }
+        }
+        if (dirty()) saveThen { openScene() } else openScene()
+    }
+
+    private fun runDetected() {
+        val name = path.text.toString()
+        val detected = if (original.isBlank() && name == opened) detectLanguage(editor.text.toString()) else null
+        if (detected == null || detected == name.substringAfterLast('.') || busy) {
+            command("run")
+            return
+        }
+        val suggested = name.substringBeforeLast('.') + "." + detected
+        AlertDialog.Builder(this).setTitle("Открыть как $suggested?")
+            .setMessage("По коду определён другой тип файла.")
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Оставить $name") { _,_ -> command("run") }
+            .setPositiveButton("Использовать") { _,_ -> path.setText(suggested); command("run") }.show()
+    }
+
+    private fun playGame() {
+        launchEntry(project,"index.html")
+        expandPreview()
+    }
+
+    private fun showAsset(file: File) {
+        val image = file.thumbnail()
+        if (image == null) { log("Не удалось открыть изображение"); return }
+        val picture = ImageView(this).apply {
+            setImageBitmap(image)
+            adjustViewBounds = true
+        }
+        AlertDialog.Builder(this).setTitle(file.name).setView(picture)
+            .setPositiveButton("Закрыть",null)
+            .setNeutralButton("Путь") { _,_ ->
+                val relative = file.relativeTo(project).invariantSeparatorsPath
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("asset",relative))
+            }.show()
+    }
+
     private fun browse(dir: File = project) {
         val files = dir.listFiles().orEmpty().filter {
             it.name != ".git" && !java.nio.file.Files.isSymbolicLink(it.toPath())
@@ -119,14 +198,15 @@ class MainActivity : Activity() {
         val parent = dir != project
         val items = (if (parent) listOf("↑  Наверх") else emptyList()) +
             files.map { if (it.isDirectory) "▸  ${it.name}/" else it.name }
-        AlertDialog.Builder(this).setTitle(dir.name)
+        val dialog = AlertDialog.Builder(this).setTitle(dir.name + " · удерживайте для действий")
             .setItems(items.toTypedArray()) { _, i ->
                 if (parent && i == 0) browse(dir.parentFile!!)
                 else {
                     val file = files[if (parent) i-1 else i]
                     if (file.isDirectory) browse(file)
-                    else if (file.extension.lowercase() in setOf("zip","whl","png","jpg","wasm","bin","so","apk"))
-                        log("${file.name} · ${file.length()} байт")
+                    else if (file.extension.lowercase() in imageTypes) showAsset(file)
+                    else if (file.extension.lowercase() in setOf("zip","whl","wasm","bin","so","apk","mp3","ogg","wav","mp4","ttf","glb"))
+                        Toast.makeText(this,"${file.name} · ${file.length()} байт",Toast.LENGTH_LONG).show()
                     else command("open " + file.relativeTo(project).path)
                 }
             }.setPositiveButton("+ Файл") { _,_ ->
@@ -141,13 +221,31 @@ class MainActivity : Activity() {
                             select(project,file.relativeTo(project).path)
                         } }
                     }.show()
+            }.setNegativeButton("+ Папка") { _,_ ->
+                promptName("Новая папка","") { name ->
+                    job(after = { browse(dir) }) { require(dir.inside(name).mkdirs()) }
+                }
+            }.setNeutralButton("Импорт") { _,_ ->
+                prefs.edit().putString("assetDir",dir.relativeTo(project).invariantSeparatorsPath).apply()
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                },6)
             }.show()
+        dialog.listView.setOnItemLongClickListener { _, _, i, _ ->
+            val file = files.getOrNull(if (parent) i-1 else i) ?: return@setOnItemLongClickListener false
+            dialog.dismiss()
+            fileTools(project,file,opened) { action ->
+                job(after = { tabs.forget(file.relativeTo(project).invariantSeparatorsPath); browse(dir) }) { action() }
+            }
+            true
+        }
     }
 
     private fun newProject() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
         val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
-        val options = listOf("main.py", "main.js", "index.html")
+        val options = listOf("2D-игра · Орбита", "main.py", "main.js", "index.html")
         val type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
         }
@@ -157,7 +255,8 @@ class MainActivity : Activity() {
             .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
                 val name = field.text.toString().trim()
                 val entry = options[type.selectedItemPosition]
-                switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
+                if (type.selectedItemPosition == 0) newGame(name)
+                else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
             }.show()
     }
 
@@ -206,7 +305,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private val help = """projects · new NAME · use NAME · ls [DIR]
+    private val help = """game NAME · scene · play · history
+projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
@@ -234,7 +334,7 @@ cache info · cache clear"""
                 busy = false
                 if (!isDestroyed) {
                     progress.visibility = View.INVISIBLE
-                    result.fold({ after() }, { log(it.toString()) })
+                    result.fold({ after() }, { showConsole(true); log(it.toString()) })
                 }
             }
         }
@@ -257,6 +357,12 @@ cache info · cache clear"""
         }
         val title = LinearLayout(this)
         title.addView(header,LinearLayout.LayoutParams(0,-2,1f))
+        consoleButton = Button(this).apply {
+            text = "Скрыть"
+            isAllCaps = false
+            setOnClickListener { showConsole(!consoleShown) }
+        }
+        title.addView(consoleButton)
         title.addView(Button(this).apply {
             text = "Модули"
             isAllCaps = false
@@ -290,7 +396,13 @@ cache info · cache clear"""
         }
         button("Файлы") { browse() }
         button("Сохранить") { command("save") }
-        runButton = button("▶ Пуск") { command(if (python == null) "run" else "stop") }
+        runButton = button("▶ Пуск") {
+            when {
+                python != null -> command("stop")
+                isGame -> command("play")
+                else -> runDetected()
+            }
+        }
         button("•••") {
             val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Сбросить доверие Python","На весь экран","Очистить вывод")
             AlertDialog.Builder(this).setItems(actions) { _, i ->
@@ -327,6 +439,26 @@ cache info · cache clear"""
             setOnClickListener { search() }
         })
         column.addView(fileRow)
+        val studio = LinearLayout(this)
+        fun tool(label: String, action: () -> Unit) {
+            studio.addView(Button(this).apply {
+                text = label
+                textSize = 13f
+                setPadding(0,0,0,0)
+                isAllCaps = false
+                setBackgroundColor(0xff203149.toInt())
+                setTextColor(0xff91efd2.toInt())
+                setOnClickListener { action() }
+            },LinearLayout.LayoutParams(0,-2,1f))
+        }
+        tool("Код") { closePreview(); if (isGame && opened != "game.js") command("open game.js") }
+        tool("Сцена") { editScene() }
+        tool("Ресурсы") {
+            runCatching { browse(project.inside("assets").apply { mkdirs() }) }
+                .onFailure { log(it.toString()) }
+        }
+        tool("Экспорт ZIP") { command("zip") }
+        column.addView(studio)
         tabs = EditorTabs(this) { command("open $it") }
         column.addView(tabs,LinearLayout.LayoutParams(-1,-2))
         pane = FrameLayout(this)
@@ -334,6 +466,7 @@ cache info · cache clear"""
         editor = CodeEditor(this)
         pane.addView(editor)
         val scroll = ScrollView(this)
+        console = scroll
         output = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             setTextColor(0xff81e7c2.toInt())
@@ -348,17 +481,53 @@ cache info · cache clear"""
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         fun submit() {
-            val line = shell.text.toString().trim()
+            val raw = shell.text.toString()
+            if (python != null && raw != "stop") {
+                if (python?.respond(raw) == true) shell.setText("")
+                return
+            }
+            val line = raw.trim()
             if (line.isEmpty() || (busy && line != "stop")) return
             shell.setText("")
+            if (line != "history" && history.lastOrNull() != line) history.add(line)
             command(line)
         }
         shell.setOnEditorActionListener { _, _, event ->
             if (event == null || event.action == KeyEvent.ACTION_DOWN) submit()
             true
         }
-        val terminal = LinearLayout(this)
+        terminal = LinearLayout(this)
         terminal.addView(shell,LinearLayout.LayoutParams(0,-2,1f))
+        fun choices(values: List<String>) {
+            if (values.isEmpty() || python != null) return
+            fun insert(text: String) {
+                shell.setText(text)
+                shell.setSelection(text.length)
+                shell.requestFocus()
+            }
+            if (values.size == 1) insert(values.first())
+            else AlertDialog.Builder(this).setItems(values.toTypedArray()) { _,i -> insert(values[i]) }.show()
+        }
+        fun shortcut(label: String, click: () -> Unit) {
+            terminal.addView(Button(this).apply {
+                text = label
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(16,0,16,0)
+                setOnClickListener { click() }
+            })
+        }
+        shortcut("↑") { choices(history.asReversed().distinct()) }
+        shortcut("⇥") {
+            val prefix = shell.text.toString()
+            val commands = help.split(" · ","\n").map { usage ->
+                usage.split(' ').takeWhile { it.firstOrNull()?.isLowerCase() == true }.joinToString(" ")
+            }
+            val verb = prefix.substringBefore(' ')
+            val files = if (verb in listOf("open","run","cat","crc32","lines","export"))
+                project.list().orEmpty().filter { it != ".git" }.map { "$verb $it" } else emptyList()
+            choices((commands + files).distinct().filter { it.startsWith(prefix) })
+        }
         terminal.addView(Button(this).apply {
             text = "↵"
             setOnClickListener { submit() }
@@ -368,7 +537,12 @@ cache info · cache clear"""
         project = store.projects.inside(prefs.getString("project","local")!!)
         if (!project.isDirectory) project = store.projects.resolve("local")
         log("Base · help — команды · ls — файлы")
-        job { select(project, prefs.getString("path", null), true) }
+        job {
+            if (!prefs.contains("project") && project.list()?.isEmpty() == true &&
+                !store.projects.resolve("Orbit").exists()) {
+                select(createGame(this,store,"Orbit"),"game.js")
+            } else select(project, prefs.getString("path", null), true)
+        }
     }
 
     private fun select(folder: File, preferred: String? = null, restore: Boolean = false) {
@@ -385,7 +559,11 @@ cache info · cache clear"""
         runOnUiThread {
             closePreview()
             approval = null
-            header.text = "BASE    /    ${folder.name}"
+            val switched = project != folder || opened.isEmpty()
+            isGame = folder.resolve("scene.json").isFile && folder.resolve("index.html").isFile &&
+                folder.resolve("game.js").isFile
+            if (switched) showConsole(!isGame)
+            header.text = if (isGame) "2D    /    ${folder.name}" else "BASE    /    ${folder.name}"
             original = content
             opened = name
             project = folder
@@ -426,6 +604,12 @@ cache info · cache clear"""
         val name = path.text.toString()
         log("$ $line")
         when (line.substringBefore(' ')) {
+            "game" -> newGame(arg)
+            "scene" -> editScene()
+            "play" -> if (isGame) {
+                if (dirty()) saveThen { playGame() } else playGame()
+            } else command("start")
+            "history" -> log(history.joinToString("\n"))
             "help" -> log(help)
             "clear" -> output.text = ""
             "projects" -> log(store.projects.list().orEmpty().joinToString())
@@ -610,6 +794,15 @@ cache info · cache clear"""
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: "import.bin"
             require('/' !in name)
+            if (request == 6) {
+                val relative = prefs.getString("assetDir","").orEmpty()
+                val dir = if (relative.isEmpty()) folder else folder.inside(relative)
+                val target = dir.inside(name)
+                require(!target.exists()) { "Файл уже есть" }
+                NativeCore.importFile(contentResolver,uri,target)
+                runOnUiThread { browse(dir) }
+                return@job
+            }
             if (name.endsWith(".zip",true)) {
                 val dir = requireNotNull(contentResolver.openInputStream(uri)).use { store.importProject(it) }
                 if (dir.resolve("manifest.json").isFile) {
@@ -670,11 +863,14 @@ cache info · cache clear"""
     private fun startPython(folder: File, name: String) {
         if (busy) return
         busy = true
+        showConsole(true)
+        shell.hint = "Ввод для Python"
         runButton.text = "■ Стоп"
         log("Python · $name")
         val session = PythonSession(this,folder.name,name,{ output.append(it) }) { status ->
             busy = false
             python = null
+            shell.hint = "$ Команда · help"
             runButton.text = "▶ Пуск"
             if (!isDestroyed && status.isNotEmpty()) log(status)
         }
@@ -721,6 +917,7 @@ cache info · cache clear"""
         if (!fullScreen) return
         fullScreen = false
         for (i in 0 until column.childCount) column.getChildAt(i).visibility = View.VISIBLE
+        showConsole(consoleShown)
         progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
     }
 

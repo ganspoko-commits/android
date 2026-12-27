@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 
-def run(root, entry, packages, output, native_dir=None, line_cache=None):
+def run(root, entry, packages, output, native_dir=None, line_cache=None, input_fd=None):
     if line_cache:
         os.environ["BASE_LINE_CACHE"] = line_cache
     if native_dir:
@@ -15,10 +15,13 @@ def run(root, entry, packages, output, native_dir=None, line_cache=None):
         import base_core
     old_path, cwd, argv = sys.path[:], os.getcwd(), sys.argv
     previous = set(sys.modules)
+    old_stdin = sys.stdin
     # The Android service owns the pipe. Desktop tests can also pass a file path.
     stream = os.dup(output) if isinstance(output, int) else output
     with open(stream, "w", buffering=1, encoding="utf-8") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
+            if input_fd is not None:
+                sys.stdin = open(os.dup(input_fd), "r", encoding="utf-8")
             os.chdir(root)
             sys.argv = [entry]
             state = Path(packages) / "active.json"
@@ -36,6 +39,8 @@ def run(root, entry, packages, output, native_dir=None, line_cache=None):
             traceback.print_exc()
             return False
         finally:
+            if input_fd is not None:
+                sys.stdin = old_stdin
             os.chdir(cwd)
             sys.path[:], sys.argv = old_path, argv
             for key in set(sys.modules) - previous:

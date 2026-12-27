@@ -26,6 +26,11 @@ class EditorTabs(context: Context, private val open: (String) -> Unit) : Horizon
         return positions.getValue(path)
     }
 
+    fun forget(path: String) {
+        positions.keys.removeAll { it != current && (it == path || it.startsWith("$path/")) }
+        refresh()
+    }
+
     private fun refresh() {
         row.removeAllViews()
         for (path in positions.keys) {

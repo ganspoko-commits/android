@@ -14,7 +14,10 @@ class PythonService : Service() {
         val data = message.data
         @Suppress("DEPRECATION")
         val pipe = requireNotNull(data.getParcelable<ParcelFileDescriptor>("out"))
+        @Suppress("DEPRECATION")
+        val stdin = requireNotNull(data.getParcelable<ParcelFileDescriptor>("in"))
         if (started) {
+            stdin.close()
             report(pipe, "Интерпретатор занят")
         } else {
             started = true
@@ -26,12 +29,13 @@ class PythonService : Service() {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                     val ok = Python.getInstance().getModule("base_runner").callAttr(
                         "run", folder.path, entry, environment(filesDir,folder).path,
-                        pipe.fd, applicationInfo.nativeLibraryDir, cacheDir.resolve("lines").path
+                        pipe.fd, applicationInfo.nativeLibraryDir, cacheDir.resolve("lines").path, stdin.fd
                     ).toBoolean()
                     if (ok) "Python завершён" else "Ошибка выполнения Python"
                 } catch (error: Throwable) {
                     "Ошибка Python: $error"
                 }
+                stdin.close()
                 report(pipe, status)
             }
         }

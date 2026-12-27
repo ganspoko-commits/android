@@ -17,6 +17,19 @@ class PythonSession(
     private var bound = false
     private var closed = false
     private var sent = false
+    private var input: java.io.OutputStream? = null
+    private val submissions = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    fun respond(line: String): Boolean {
+        val sink = input ?: return false
+        submissions.execute {
+            try {
+                sink.write((line + "\n").toByteArray())
+                sink.flush()
+            } catch (_: java.io.IOException) { /* Script finished or stopped. */ }
+        }
+        return true
+    }
 
     fun start() {
         try {
@@ -32,16 +45,19 @@ class PythonSession(
         sent = true
         try {
             val (read, write) = ParcelFileDescriptor.createPipe()
+            val (stdin, sender) = ParcelFileDescriptor.createPipe()
+            input = ParcelFileDescriptor.AutoCloseOutputStream(sender)
             try {
-                write.use {
+                stdin.use { write.use {
                     Messenger(binder).send(Message.obtain().apply {
                         data = Bundle().apply {
                             putString("project", project)
                             putString("entry", entry)
                             putParcelable("out", write)
+                            putParcelable("in", stdin)
                         }
                     })
-                }
+                } }
             } catch (e: Exception) {
                 read.close()
                 throw e
@@ -83,6 +99,9 @@ class PythonSession(
         if (closed) return
         closed = true
         if (bound) context.unbindService(this)
+        submissions.shutdownNow()
+        runCatching { input?.close() }
+        input = null
         finished(message)
     }
 }
