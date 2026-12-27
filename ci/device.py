@@ -60,9 +60,6 @@ localStorage.setItem('counter', n);
 console.log('MODULE_OPEN_' + n);""")
     put("module.zip",module.getvalue())
     exercise("install")
-    # Give Chromium time to flush origin storage before the package replacement.
-    import time
-    time.sleep(3)
     shell(f"am force-stop {app}")
     adb("install", "-r", updated)
     zip_data = io.BytesIO()

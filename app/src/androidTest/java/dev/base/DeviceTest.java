@@ -106,6 +106,11 @@ public class DeviceTest extends Instrumentation {
             waitText("module run testmod · 1");
             command("module run testmod");
             waitText("MODULE_OPEN_1");
+            // finish() terminates the instrumented process. Keep WebView alive for
+            // Chromium's deferred localStorage commit before replacing the APK.
+            Thread.sleep(8000);
+            runOnMainSync(activity::onBackPressed);
+            waitForIdleSync();
             return;
         }
         command("module list");
