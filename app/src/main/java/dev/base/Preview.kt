@@ -13,6 +13,10 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
     val host = "${UUID.randomUUID()}.invalid"
     val origin = "https://$host/"
     return WebView(context).apply {
+        // Old Chromium versions only permit WASM via the broader eval directive.
+        // Never relax the restriction for unknown WebView providers.
+        val major = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')?.toIntOrNull()
+        val wasmPolicy = if (major != null && major < 97) "'unsafe-eval'" else "'wasm-unsafe-eval'"
         settings.apply {
             javaScriptEnabled = true
             allowFileAccess = false
@@ -46,7 +50,7 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
                         "<!doctype html><meta charset=utf-8><script type=module>import $src</script>".byteInputStream()
                     } else root.inside(path).inputStream()
                     WebResourceResponse(mime, null, 200, "OK", mapOf(
-                        "Content-Security-Policy" to "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; form-action 'none'; object-src 'none'",
+                        "Content-Security-Policy" to "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' $wasmPolicy blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; form-action 'none'; object-src 'none'",
                         "Cache-Control" to "no-store"
                     ), input)
                 } catch (_: Exception) {
