@@ -4,3 +4,7 @@ local.properties
 *.jks
 .kotlin/
 native/target/
+*.p12
+*.keystore
+*.apk
+*.idsig

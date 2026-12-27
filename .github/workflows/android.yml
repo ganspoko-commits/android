@@ -30,6 +30,10 @@ jobs:
           python3 -B native/test_python.py
           python3 -m pip install -r ci/python-tools.txt
           python3 -B ci/test_packages.py
+      - name: Prepare previous version for upgrade test
+        run: |
+          GITHUB_RUN_NUMBER=1 gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/previous.apk"
       - run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - run: bash native/verify.sh
       - name: Enable KVM
@@ -54,18 +58,11 @@ jobs:
         run: gradle assembleRelease
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
-          KEYSTORE: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          set -eu
-          : "${KEYSTORE:?Configure release signing secrets}"
-          trap 'rm -f "$RUNNER_TEMP/base.jks"' EXIT
-          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/base.jks"
-          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$signer" sign --ks "$RUNNER_TEMP/base.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out Base.apk app/build/outputs/apk/release/app-release-unsigned.apk
-          "$signer" verify --verbose Base.apk
+        run: bash ci/sign.sh
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:

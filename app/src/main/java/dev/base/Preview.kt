@@ -5,12 +5,15 @@ import android.content.Context
 import android.webkit.*
 import java.io.File
 import java.net.URLConnection
-import java.util.UUID
+import java.security.MessageDigest
 import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
 fun preview(context: Context, root: File, entry: String, log: (String) -> Unit): WebView {
-    val host = "${UUID.randomUUID()}.invalid"
+    // Distinct storage for every project and each installed module version.
+    val key = root.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath
+    val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+    val host = digest.take(24).joinToString("") { "%02x".format(it) } + ".invalid"
     val origin = "https://$host/"
     return WebView(context).apply {
         // Old Chromium versions only permit WASM via the broader eval directive.
@@ -19,6 +22,7 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
         val wasmPolicy = if (major != null && major < 97) "'unsafe-eval'" else "'wasm-unsafe-eval'"
         settings.apply {
             javaScriptEnabled = true
+            domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
             blockNetworkLoads = true
@@ -43,6 +47,9 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit):
                         "mjs", "js" -> "text/javascript"
                         "wasm" -> "application/wasm"
                         "css" -> "text/css"
+                        "json" -> "application/json"
+                        "svg" -> "image/svg+xml"
+                        "woff2" -> "font/woff2"
                         else -> URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
                     }
                     val input = if (wrapper) {

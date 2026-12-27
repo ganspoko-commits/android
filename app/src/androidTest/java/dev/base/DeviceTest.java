@@ -102,8 +102,18 @@ public class DeviceTest extends Instrumentation {
         if ("install".equals(phase)) {
             command("pkg install demolib-1.0-py3-none-any.whl");
             waitUntil("wheel", () -> new File(files, "environments/local/active.json").isFile());
+            command("module install module.zip");
+            waitText("module run testmod · 1");
+            command("module run testmod");
+            waitText("MODULE_OPEN_1");
             return;
         }
+        command("module list");
+        waitText("testmod · 1 · 1");
+        command("module play testmod");
+        waitText("MODULE_OPEN_2");
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
         command("lines loop.py");
         waitText("Индекс создан · Строк: 5");
         command("line 3 loop.py");

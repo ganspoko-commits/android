@@ -1,5 +1,6 @@
 """Instrumentation smoke test on a fresh Android emulator, using the shipped debug APK."""
 import io
+import os
 import subprocess
 import zipfile
 
@@ -22,7 +23,9 @@ def exercise(phase):
     assert "PASS_" + phase in result
 
 try:
-    adb("install", "-r", "app/build/outputs/apk/debug/app-debug.apk")
+    updated = "app/build/outputs/apk/debug/app-debug.apk"
+    previous = os.path.join(os.getenv("RUNNER_TEMP","/tmp"), "previous.apk")
+    adb("install", "-r", previous if os.path.isfile(previous) else updated)
     shell("settings put secure show_ime_with_hard_keyboard 0")
     shell("svc wifi disable; svc data disable")
     adb("install", "-r", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
@@ -48,8 +51,20 @@ print("PYTHON_" + "RUST_OK")
 """)
     put("main.js", b"""const m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
 console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));""")
+    module = io.BytesIO()
+    with zipfile.ZipFile(module, "w") as archive:
+        archive.writestr("root/manifest.json", '{"id":"testmod","entry":"index.html","version":"1","apiVersion":1,"capabilities":[]}')
+        archive.writestr("root/index.html", '<!doctype html><script type="module" src="./app.js"></script>')
+        archive.writestr("root/app.js", """const n = Number(localStorage.getItem('counter') || 0) + 1;
+localStorage.setItem('counter', n);
+console.log('MODULE_OPEN_' + n);""")
+    put("module.zip",module.getvalue())
     exercise("install")
+    # Give Chromium time to flush origin storage before the package replacement.
+    import time
+    time.sleep(3)
     shell(f"am force-stop {app}")
+    adb("install", "-r", updated)
     zip_data = io.BytesIO()
     with zipfile.ZipFile(zip_data, "w") as archive:
         archive.writestr("demo/src/main.py", "from nestedlib import result\nprint(result)")

@@ -104,21 +104,29 @@ class Modules(private val root: File) {
         return value
     }
 
+    fun installed(): List<String> = root.listFiles().orEmpty().filter {
+        it.isDirectory && it.resolve("active").isFile
+    }.map { it.name }.sorted()
+
+    fun versions(id: String): List<String> = root.inside(token(id) + "/versions")
+        .listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.sorted()
+
     fun install(input: InputStream): String {
         val temp = Files.createTempDirectory(root.toPath(), "stage").toFile()
         try {
             unpack(input, temp)
-            val manifest = JSONObject(temp.inside("manifest.json").readText())
+            val payload = temp.listFiles()?.singleOrNull()?.takeIf { it.isDirectory } ?: temp
+            val manifest = JSONObject(payload.inside("manifest.json").readText())
             val id = token(manifest.getString("id"))
             val version = token(manifest.getString("version"))
             require(manifest.getInt("apiVersion") == 1 && manifest.getJSONArray("capabilities").length() == 0)
             val entry = manifest.getString("entry")
-            require(temp.inside(entry).isFile && entry.substringAfterLast('.') in sources - "py")
+            require(payload.inside(entry).isFile && entry.substringAfterLast('.') in sources - "py")
             val versions = root.inside("$id/versions")
             versions.mkdirs()
             val dest = versions.inside(version)
             require(!dest.exists())
-            Files.move(temp.toPath(),dest.toPath(),ATOMIC_MOVE)
+            Files.move(payload.toPath(),dest.toPath(),ATOMIC_MOVE)
             use(id,version)
             return "module run $id · $version"
         } finally { temp.deleteRecursively() }

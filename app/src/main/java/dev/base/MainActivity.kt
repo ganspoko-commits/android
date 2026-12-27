@@ -31,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var output: TextView
     private lateinit var pane: FrameLayout
     private var browser: WebView? = null
+    private var fullScreen = false
+    private lateinit var column: LinearLayout
     private val worker = Executors.newSingleThreadExecutor()
     private var approval: RunApproval? = null
     private var approvalEpoch = 0L
@@ -208,7 +210,8 @@ class MainActivity : Activity() {
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
-module install FILE.zip · module run ID · module use ID VERSION
+module list · module install FILE.zip · module run ID
+module play ID · module use ID VERSION · fullscreen
 pkg sync [--offline] · pkg check · pkg list · pkg freeze
 pkg use FILE.whl · pkg remove NAME · pkg migrate · export PATH · clear
 inspect · start · run PATH · pwd · mkdir DIR · cat PATH
@@ -239,7 +242,7 @@ cache info · cache clear"""
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val column = LinearLayout(this).apply {
+        column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xff101620.toInt())
             setPadding(16, 0, 16, 0)
@@ -252,7 +255,14 @@ cache info · cache clear"""
             setPadding(16,12,16,6)
             setSingleLine()
         }
-        column.addView(header)
+        val title = LinearLayout(this)
+        title.addView(header,LinearLayout.LayoutParams(0,-2,1f))
+        title.addView(Button(this).apply {
+            text = "Модули"
+            isAllCaps = false
+            setOnClickListener { moduleMenu() }
+        })
+        column.addView(title)
         val bar = LinearLayout(this)
         column.addView(bar)
         fun button(label: String, click: () -> Unit): Button {
@@ -282,7 +292,7 @@ cache info · cache clear"""
         button("Сохранить") { command("save") }
         runButton = button("▶ Пуск") { command(if (python == null) "run" else "stop") }
         button("•••") {
-            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Сбросить доверие Python","Очистить вывод")
+            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Сбросить доверие Python","На весь экран","Очистить вывод")
             AlertDialog.Builder(this).setItems(actions) { _, i ->
                 when (i) {
                     0 -> closePreview()
@@ -292,6 +302,7 @@ cache info · cache clear"""
                     4 -> command("zip")
                     5 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
                     6 -> command("trust reset")
+                    7 -> command("fullscreen")
                     else -> command("clear")
                 }
             }.show()
@@ -481,17 +492,23 @@ cache info · cache clear"""
             } else saveThen {
                 if (line == "run") launchEntry(folder,name)
             }
+            "fullscreen" -> expandPreview()
             "module" -> job {
                 val value = arg.substringAfter(' ')
                 when (arg.substringBefore(' ')) {
+                    "list" -> log(modules.installed().joinToString("\n") { id ->
+                        "$id · ${modules.current(id).name} · ${modules.versions(id).joinToString()}"
+                    }.ifEmpty { "Нет установленных модулей" })
                     "install" -> folder.inside(value).inputStream().use { log(modules.install(it)) }
                     "use" -> log(modules.use(value.substringBefore(' '),value.substringAfter(' ')).name)
-                    "run" -> {
+                    "run", "play" -> {
                         val dir = modules.current(value)
-                        val entry = dir.describe().substringBefore('\n')
+                        val entry = org.json.JSONObject(dir.inside("manifest.json").readText()).getString("entry")
+                        require(dir.inside(entry).isFile)
                         runOnUiThread {
                             closePreview()
                             browser = preview(this,dir,entry,::log).also { pane.addView(it) }
+                            if (arg.startsWith("play ")) expandPreview()
                         }
                     }
                     else -> log(help)
@@ -567,6 +584,11 @@ cache info · cache clear"""
         val uri = data?.data ?: return
         val folder = project
         job {
+            if (request == 5) {
+                requireNotNull(contentResolver.openInputStream(uri)).use { log(modules.install(it)) }
+                runOnUiThread { moduleMenu() }
+                return@job
+            }
             if (request == 4) {
                 val dest = requireNotNull(contentResolver.openOutputStream(uri,"wt"))
                 exportProject(folder,dest)
@@ -660,7 +682,50 @@ cache info · cache clear"""
         session.start()
     }
 
+    private fun moduleMenu() {
+        val ids = modules.installed()
+        val labels = ids.map { "$it   ·   ${modules.current(it).name}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Модули")
+            .setItems(labels) { _, i ->
+                val id = ids[i]
+                val versions = modules.versions(id).toTypedArray()
+                AlertDialog.Builder(this).setTitle(id)
+                    .setPositiveButton("Открыть") { _,_ -> command("module play $id") }
+                    .setNegativeButton("В окне") { _,_ -> command("module run $id") }
+                    .setNeutralButton("Версия") { _,_ ->
+                        AlertDialog.Builder(this).setTitle("Выберите версию")
+                            .setItems(versions) { _, n -> command("module use $id ${versions[n]}") }.show()
+                    }.show()
+            }.setPositiveButton("Установить ZIP") { _,_ ->
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                },5)
+            }.setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun expandPreview() {
+        if (browser == null) { log("Сначала запустите веб-проект"); return }
+        if (fullScreen) return
+        fullScreen = true
+        for (i in 0 until column.childCount) {
+            val child = column.getChildAt(i)
+            if (child != pane) child.visibility = View.GONE
+        }
+        browser?.requestFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(pane.windowToken,0)
+    }
+
+    private fun restoreLayout() {
+        if (!fullScreen) return
+        fullScreen = false
+        for (i in 0 until column.childCount) column.getChildAt(i).visibility = View.VISIBLE
+        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+    }
+
     private fun closePreview() {
+        restoreLayout()
         browser?.let { pane.removeView(it); it.destroy() }
         browser = null
     }
@@ -677,7 +742,11 @@ cache info · cache clear"""
 
     @Deprecated("Android back")
     override fun onBackPressed() {
-        if (browser != null) closePreview() else super.onBackPressed()
+        when {
+            fullScreen -> restoreLayout()
+            browser != null -> closePreview()
+            else -> super.onBackPressed()
+        }
     }
 
     override fun onStop() {
