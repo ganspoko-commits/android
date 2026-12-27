@@ -50,7 +50,17 @@ console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));""")
     shell(f"am force-stop {app}")
     zip_data = io.BytesIO()
     with zipfile.ZipFile(zip_data, "w") as archive:
-        archive.writestr("demo/main.py", "print(123456)")
+        archive.writestr("demo/src/main.py", "from nestedlib import result\nprint(result)")
+        archive.writestr("demo/requirements.txt", "nestedlib>=1,<2")
+        for name, code, deps in [
+            ("nestedlib", "from leafdep import result", "Requires-Dist: leafdep~=1.0"),
+            ("leafdep", "result='NESTED_SYNC_OK'", "")
+        ]:
+            pkg = io.BytesIO()
+            with zipfile.ZipFile(pkg, "w") as whl:
+                whl.writestr(name + ".py", code)
+                whl.writestr(name + "-1.0.dist-info/METADATA", f"Name: {name}\nVersion: 1.0\n{deps}")
+            archive.writestr(f"demo/wheels/{name}-1.0-py3-none-any.whl", pkg.getvalue())
     put("demo.zip", zip_data.getvalue())
     exercise("run")
 except Exception:

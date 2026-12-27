@@ -40,13 +40,10 @@ class StoreTest {
         }
     }
 
-    @Test fun packageSelection() {
-        val pkg = dir.newFolder()
-        val name = "demo-1.0-py3-none-any.whl"
-        val file = dir.newFile(name)
-        file.replaceFrom(archive("demo.py" to "x=3","demo-1.0.dist-info/METADATA" to "Name: demo"))
-        Wheels(pkg).install(name,dir.root)
-        assertEquals("* $name", Wheels(pkg).list())
+    @Test fun nestedEntry() {
+        val project = dir.newFolder()
+        unpack(archive("src/main.py" to "print(42)", "src/lib.py" to "x=1"), project)
+        assertEquals("src/main.py", project.describe().lines().first())
     }
 
     @Test fun streamBeyond4GiB() {
@@ -83,29 +80,17 @@ class StoreTest {
         val clone = dir.newFolder()
         org.eclipse.jgit.api.Git.cloneRepository().setURI(source.toURI().toString()).setDirectory(clone).call().close()
         val packages = dir.newFolder()
-        val wheel = dir.newFile("demo-1.0-py3-none-any.whl")
+        val wheel = packages.resolve("demo-1.0-py3-none-any.whl")
         wheel.replaceFrom(archive("demo.py" to "x=42","demo-1.0.dist-info/METADATA" to "Name: demo"))
-        Wheels(packages).install(wheel.name,dir.root)
+        packages.resolve("active.json").writeText("""{"active":{"demo":"${wheel.name}"}}""")
         val out = dir.newFile()
         repeat(2) {
             val process = ProcessBuilder("python3","-B","-c",
                 "import sys; sys.path.insert(0,'src/main/python'); import base_runner; base_runner.run(*sys.argv[1:])",
-                clone.path,clone.describe(),packages.path,out.path).inheritIO().start()
+                clone.path,clone.describe().lines().first(),packages.path,out.path).inheritIO().start()
             assertEquals(0,process.waitFor())
             assertEquals("42",out.readText().trim())
         }
-    }
-
-    @Test fun detectRequirements() {
-        val project = dir.newFolder()
-        val packages = Wheels(dir.newFolder())
-        project.resolve("requirements.txt").writeText("Demo-Lib==1.0 # test\nsix\nsix\nother>=2\n-r nested.txt")
-        val name = "demo_lib-1.0-py3-none-any.whl"
-        project.resolve(name).replaceFrom(archive("demo_lib-1.0.dist-info/METADATA" to "Name: demo-lib"))
-        packages.install(name,project)
-        val deps = packages.check(project)
-        assertEquals(listOf("six"),deps.missing)
-        assertEquals(listOf("other>=2","-r nested.txt"),deps.manual)
     }
 
     @Test fun projectZipRoundTrip() {

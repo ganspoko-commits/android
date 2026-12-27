@@ -22,7 +22,12 @@ android {
     kotlinOptions { jvmTarget = '17' }
     packaging.resources.excludes += ['META-INF/*.SF','META-INF/*.RSA','META-INF/*.DSA']
 }
-chaquopy { defaultConfig { version = '3.12' } }
+chaquopy {
+    defaultConfig {
+        version = '3.12'
+        pip { install '-r', rootProject.file('ci/python-tools.txt').absolutePath }
+    }
+}
 dependencies {
     implementation 'org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r'
     testImplementation 'junit:junit:4.13.2'

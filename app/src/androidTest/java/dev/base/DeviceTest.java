@@ -101,7 +101,7 @@ public class DeviceTest extends Instrumentation {
         File files = getTargetContext().getFilesDir();
         if ("install".equals(phase)) {
             command("pkg install demolib-1.0-py3-none-any.whl");
-            waitUntil("wheel", () -> new File(files, "packages/demolib/active").isFile());
+            waitUntil("wheel", () -> new File(files, "environments/local/active.json").isFile());
             return;
         }
         command("open loop.py");
@@ -139,7 +139,17 @@ public class DeviceTest extends Instrumentation {
         tap("Пуск");
         waitText("JS_WASM_OK");
         command("unzip demo.zip");
-        waitText("print(123456)");
+        waitText("from nestedlib import result");
+        command("start");
+        confirm("Офлайн");
+        confirm("Запустить");
+        waitText("NESTED_SYNC_OK");
+        waitText("▶ Пуск");
+        command("pkg freeze");
+        waitText("leafdep==1.0");
+        command("mkdir assets");
+        command("ls");
+        waitText("assets/");
     }
 
     @Override public void onStart() {

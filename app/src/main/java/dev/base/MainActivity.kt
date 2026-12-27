@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val store by lazy { Store(filesDir) }
-    private val wheels by lazy { Wheels(filesDir.resolve("packages")) }
+    private val packages by lazy { Packages(this) }
     private val modules by lazy { Modules(filesDir.resolve("modules")) }
     private val prefs by lazy { getSharedPreferences("session", MODE_PRIVATE) }
     private lateinit var project: File
@@ -125,31 +125,59 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun syncPackages(folder: File) {
-        job {
-            val deps = wheels.check(folder)
-            log(deps.summary().ifBlank { "Нет недостающих пакетов в requirements.txt" })
-            if (deps.missing.isNotEmpty()) runOnUiThread {
-                AlertDialog.Builder(this).setTitle("Установить из PyPI?")
-                    .setMessage(deps.missing.joinToString("\n") + "\n\nВерсии изменятся для всех проектов.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Установить") { _,_ ->
-                        job {
-                            for (spec in deps.missing) {
-                                log("↓ $spec")
-                                log(wheels.install(spec,folder))
-                            }
-                            log(wheels.check(folder).summary().ifEmpty { "Готово" })
-                        }
-                    }.show()
+    private fun syncPackages(folder: File, runEntry: String? = null) {
+        val entry = runEntry ?: path.text.toString()
+        var analysis: Analysis? = null
+        fun proceed() {
+            if (runEntry != null && !dirty() && project == folder && path.text.toString() == entry)
+                confirmPython(folder, entry)
+        }
+        job(after = {
+            val result = analysis
+            if (result == null || (result.missing.isEmpty() && runEntry != null)) {
+                if (result == null && runEntry != null) {
+                    AlertDialog.Builder(this).setTitle("Не удалось проверить зависимости")
+                        .setNegativeButton("Отмена",null)
+                        .setPositiveButton("Продолжить") { _,_ -> proceed() }.show()
+                } else proceed()
+            } else {
+                val dialog = AlertDialog.Builder(this).setTitle("Зависимости · ${folder.name}")
+                    .setMessage(result.missing.joinToString("\n") +
+                        "\n\nУстановить зависимости проекта и библиотек? Локальные wheel берутся из wheels/.")
+                    .setPositiveButton("PyPI") { _,_ ->
+                        job(after = { proceed() }) { log(packages.manage(folder,"sync",online=true)) }
+                    }
+                    .setNeutralButton("Офлайн") { _,_ ->
+                        job(after = { proceed() }) { log(packages.manage(folder,"sync")) }
+                    }
+                    .setNegativeButton("Отмена",null)
+                dialog.show()
             }
+        }) {
+            try {
+                analysis = packages.check(folder,entry)
+                analysis?.summary()?.takeIf { it.isNotBlank() }?.let { log(it) }
+            } catch (e: Exception) { log(e.toString()) }
         }
     }
+
+    private fun launchEntry(folder: File, name: String) {
+        closePreview()
+        when (name.substringAfterLast('.')) {
+            "py" -> syncPackages(folder, name)
+            in sources -> browser = preview(this,folder,name,::log).also { pane.addView(it) }
+            else -> log("Откройте HTML, JS или Python")
+        }
+    }
+
     private val help = """projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
 pkg install NAME[==VERSION] | FILE.whl
 module install FILE.zip · module run ID · module use ID VERSION
-pkg sync · pkg list · pkg use FILE.whl · export PATH · clear
+pkg sync [--offline] · pkg check · pkg list · pkg freeze
+pkg use FILE.whl · pkg remove NAME · pkg migrate · export PATH · clear
+inspect · start · run PATH · pwd · mkdir DIR · cat PATH
 tree · backup PATH · restore NAME
 cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
 
@@ -299,7 +327,10 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
         val name = preferred ?: info.substringBefore('\n').takeUnless { it == "Выберите файл" } ?: "main.js"
         val file = folder.inside(name)
         val content = if (file.isFile) file.readText() else ""
-        val deps = wheels.check(folder).summary()
+        val deps = if (!restore && (name.endsWith(".py") || folder.resolve("requirements.txt").isFile ||
+                folder.resolve("pyproject.toml").isFile)) {
+            runCatching { packages.check(folder,name).summary() }.getOrElse { it.toString() }
+        } else ""
         val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.name
         val text = if (recover) draft.readText() else content
         runOnUiThread {
@@ -334,7 +365,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
             return
         }
         if (busy) { log("Дождитесь завершения операции"); return }
-        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git","unzip","zip")) {
+        if (!accepted && line.substringBefore(' ') in setOf("new","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
             return
         }
@@ -353,15 +384,31 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
                 val dir = if (arg.isBlank()) folder else folder.inside(arg)
                 log(dir.listFiles().orEmpty().joinToString("\n") { it.name + if (it.isDirectory) "/" else "" })
             }
-            "save", "run" -> saveThen {
-                if (line == "run") {
-                    closePreview()
-                    when (name.substringAfterLast('.')) {
-                        "py" -> confirmPython(folder,name)
-                        in sources -> browser = preview(this,folder,name,::log).also { pane.addView(it) }
-                        else -> log("Откройте HTML, JS или Python")
+            "pwd" -> log(folder.path)
+            "mkdir" -> job { require(folder.inside(arg).mkdirs()) { "Не удалось создать $arg" } }
+            "cat" -> job { folder.inside(arg).forEachLine { log(it) } }
+            "inspect" -> job {
+                val info = folder.describe()
+                log(info)
+                log(packages.check(folder,info.substringBefore('\n')).summary())
+            }
+            "start" -> {
+                var target = ""
+                job(after = { if (!dirty()) launchEntry(folder,target) }) {
+                    target = folder.describe().substringBefore('\n')
+                    require(folder.inside(target).isFile) { "Точка входа не найдена" }
+                    select(folder,target)
+                }
+            }
+            "save", "run" -> if (line.startsWith("run ")) {
+                switch {
+                    job(after = { if (!dirty()) launchEntry(folder,arg) }) {
+                        require(folder.inside(arg).isFile) { "Нет файла $arg" }
+                        select(folder,arg)
                     }
                 }
+            } else saveThen {
+                if (line == "run") launchEntry(folder,name)
             }
             "module" -> job {
                 val value = arg.substringAfter(' ')
@@ -381,9 +428,12 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
             }
             "pkg" -> if (arg == "sync") syncPackages(folder) else job {
                 log(when {
-                    arg == "list" -> wheels.list()
-                    arg.startsWith("use ") -> wheels.activate(arg.drop(4))
-                    arg.startsWith("install ") -> wheels.install(arg.drop(8),folder)
+                    arg == "check" -> packages.check(folder,name).summary().ifEmpty { "Зависимости в порядке" }
+                    arg == "sync --offline" -> packages.manage(folder,"sync")
+                    arg in setOf("list","freeze","migrate") -> packages.manage(folder,arg)
+                    arg.startsWith("use ") -> packages.manage(folder,"use",arg.drop(4))
+                    arg.startsWith("remove ") -> packages.manage(folder,"remove",arg.drop(7))
+                    arg.startsWith("install ") -> packages.manage(folder,"install",arg.drop(8),!arg.endsWith(".whl"))
                     else -> help
                 })
             }
@@ -511,7 +561,7 @@ cp SRC DST · crc32 PATH · zip · unzip FILE.zip"""
                 startPython(folder, name)
             }
         }) {
-            current = RunApproval.capture(folder, name, wheels.root)
+            current = RunApproval.capture(folder, name, environment(filesDir,folder))
         }
     }
 

@@ -25,7 +25,7 @@ class PythonService : Service() {
                     require(folder.inside(entry).isFile && entry.endsWith(".py"))
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                     val ok = Python.getInstance().getModule("base_runner").callAttr(
-                        "run", folder.path, entry, filesDir.resolve("packages").path,
+                        "run", folder.path, entry, environment(filesDir,folder).path,
                         pipe.fd, applicationInfo.nativeLibraryDir
                     ).toBoolean()
                     if (ok) "Python завершён" else "Ошибка выполнения Python"

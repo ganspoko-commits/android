@@ -60,12 +60,18 @@ fun File.describe(): String {
         obj.optString("main").removePrefix("./").takeIf { it.isNotBlank() }?.let { entries += it }
         info += "package.json: ${obj.optJSONObject("dependencies") ?: "{}"}"
     }
-    entries += listOf("index.html","main.py","app.py","main.js","index.js","main.mjs")
+    entries += listOf("index.html","main.py","app.py","__main__.py","main.js","index.js","main.mjs",
+        "src/main.py","src/app.py","src/__main__.py","src/index.html","src/main.js","src/index.js",
+        "public/index.html","dist/index.html","web/index.html")
     val entry = entries.firstOrNull { it.substringAfterLast('.') in sources && inside(it).isFile }
         ?: listFiles()?.singleOrNull { it.isFile && it.extension in sources }?.name
-    inside("requirements.txt").takeIf { it.isFile }?.let {
-        info += "Python · pkg install NAME==VERSION\n${it.readText()}"
+    if (entry != null) info += when (entry.substringAfterLast('.')) {
+        "py" -> "Python 3.12"
+        "html","htm" -> "HTML · WebView"
+        else -> "JavaScript · ES modules"
     }
+    if (inside("requirements.txt").isFile || inside("pyproject.toml").isFile) info += "Python · pkg sync"
+    if (pkg.isFile) info += "Для Node.js или сборщика нужен готовый веб-проект"
     return (listOf(entry ?: "Выберите файл") + info).joinToString("\n")
 }
 

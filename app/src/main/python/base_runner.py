@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os
 import runpy
 import sys
@@ -18,8 +19,10 @@ def run(root, entry, packages, output, native_dir=None):
         try:
             os.chdir(root)
             sys.argv = [entry]
-            wheels = [str(p.parent / p.read_text()) for p in Path(packages).glob("*/active")]
-            sys.path[:0] = [os.path.abspath(os.path.dirname(entry)), root, *wheels]
+            state = Path(packages) / "active.json"
+            selected = json.loads(state.read_text())["active"] if state.exists() else {}
+            wheels = [str(state.parent / name) for name in selected.values() if Path(name).name == name]
+            sys.path[:0] = [os.path.abspath(os.path.dirname(entry)), root, os.path.join(root, "src"), *wheels]
             runpy.run_path(entry, run_name="__main__")
             return True
         except SystemExit as exc:
