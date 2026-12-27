@@ -1,0 +1,128 @@
+package dev.base;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.io.File;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.function.BooleanSupplier;
+
+public class DeviceTest extends Instrumentation {
+    private String phase;
+    private Activity activity;
+    private View root;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        phase = args.getString("phase");
+        start();
+    }
+
+    private View find(View view, Predicate<View> match) {
+        if (match.test(view)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); ++i) {
+                View hit = find(group.getChildAt(i), match);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private String text(View v) {
+        return v instanceof TextView ? ((TextView) v).getText().toString() : "";
+    }
+
+    private void waitUntil(String label, BooleanSupplier done) throws Exception {
+        for (int i = 0; i < 240; i++) {
+            if (done.getAsBoolean()) return;
+            Thread.sleep(125);
+        }
+        throw new AssertionError("Timeout: " + label);
+    }
+
+    private void waitText(String label) throws Exception {
+        AtomicReference<View> result = new AtomicReference<>();
+        waitUntil(label, () -> {
+            runOnMainSync(() -> result.set(find(root, v -> v instanceof android.widget.ProgressBar && v.isShown()) == null ? find(root, v -> text(v).contains(label)) : null));
+            return result.get() != null;
+        });
+        waitForIdleSync();
+    }
+
+    private void tap(String label) {
+        runOnMainSync(() -> {
+            View button = find(root, v -> v instanceof Button && text(v).contains(label));
+            button.performClick();
+        });
+    }
+
+    private void command(String cmd) throws Exception {
+        runOnMainSync(() -> {
+            EditText terminal = (EditText) find(root, v -> "Terminal".contentEquals(
+                    String.valueOf(v.getContentDescription())));
+            terminal.setText(cmd);
+        });
+        tap("↵");
+        waitText("$ " + cmd);
+    }
+
+    private void test() throws Exception {
+        Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = startActivitySync(launch);
+        runOnMainSync(() -> root = activity.getWindow().getDecorView());
+        waitText("[local]");
+        File files = getTargetContext().getFilesDir();
+        if ("install".equals(phase)) {
+            command("pkg install demolib-1.0-py3-none-any.whl");
+            waitUntil("wheel", () -> new File(files, "packages/demolib/active").isFile());
+            return;
+        }
+        command("open main.py");
+        waitText("import base_core, demolib");
+        tap("Пуск");
+        waitUntil("Python confirmation", () -> {
+            AccessibilityNodeInfo window = getUiAutomation().getRootInActiveWindow();
+            if (window == null) return false;
+            for (AccessibilityNodeInfo node : window.findAccessibilityNodeInfosByText("Запустить")) {
+                if (node.isClickable()) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            return false;
+        });
+        waitText("Python завершён");
+        waitText("PYTHON_RUST_OK");
+        command("open main.js");
+        waitText("new WebAssembly.Module");
+        tap("Пуск");
+        waitText("JS_WASM_OK");
+        command("unzip demo.zip");
+        waitText("print(123456)");
+    }
+
+    @Override public void onStart() {
+        Bundle report = new Bundle();
+        try {
+            test();
+            report.putString("result", "PASS_" + phase);
+            finish(Activity.RESULT_OK, report);
+        } catch (Throwable ex) {
+            StringBuilder output = new StringBuilder(android.util.Log.getStackTraceString(ex));
+            if (root != null) runOnMainSync(() -> find(root, v -> {
+                if (!text(v).isEmpty()) output.append("\n").append(text(v));
+                return false;
+            }));
+            report.putString("failure", output.toString());
+            finish(Activity.RESULT_CANCELED, report);
+        }
+    }
+}

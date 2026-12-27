@@ -28,7 +28,7 @@ jobs:
           cargo +1.88.0 test --locked --release --manifest-path native/Cargo.toml
           cargo +1.88.0 build --locked --release --manifest-path native/Cargo.toml
           python3 -B native/test_python.py
-      - run: gradle testDebugUnitTest assembleDebug
+      - run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - run: bash native/verify.sh
       - name: Enable KVM
         run: |
