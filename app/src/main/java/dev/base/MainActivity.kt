@@ -793,6 +793,8 @@ cache info · cache clear"""
         } else ""
         val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.name
         val text = if (recover) draft.readText() else content
+        // Persist on the worker before announcing the new selection to the UI.
+        remember(folder,name)
         runOnUiThread {
             closePreview()
             approval = null
@@ -809,13 +811,14 @@ cache info · cache clear"""
             editor.setSelection(cursor.coerceIn(0,text.length))
             if (recover) log("Черновик восстановлен") else draft.delete()
             if (deps.isNotBlank()) log(deps)
-            remember(folder, name)
             log("[${folder.name}] $info")
         }
     }
 
     private fun remember(folder: File, name: String) {
-        prefs.edit().putString("project",folder.name).putString("path",name).apply()
+        check(prefs.edit().putString("project",folder.name).putString("path",name).commit()) {
+            "Не удалось сохранить выбор проекта"
+        }
     }
 
     private fun command(line: String, accepted: Boolean = false) {
