@@ -30,6 +30,8 @@ class MainActivity : Activity() {
     private var query = ""
     private lateinit var output: TextView
     private lateinit var pane: FrameLayout
+    private var gpuView: GpuView? = null
+    private val gpuModes = arrayOf("Авто · Vulkan → OpenGL ES","Vulkan","OpenGL ES")
     private var browser: WebView? = null
     private var fullScreen = false
     private lateinit var console: ScrollView
@@ -139,15 +141,65 @@ class MainActivity : Activity() {
         expandPreview()
     }
 
+    private fun nativePreview(folder: File, entry: String) {
+        var source = ""
+        var vertices = 3
+        var instances = 1
+        val backend = prefs.getInt("gpuBackend",0)
+        job(after = {
+            if (project != folder || dirty()) return@job
+            showConsole(true)
+            log("wgpu · $entry · ${gpuModes[backend]} · $vertices × $instances")
+            val view = GpuView(this,source,backend,vertices,instances) { current, message ->
+                if (gpuView === current) {
+                    if (message.startsWith("OK ")) {
+                        log("wgpu ✓ ${message.drop(3)}")
+                    } else {
+                        closePreview()
+                        showConsole(true)
+                        val line = Regex(":(\\d+):\\d+").find(message)?.groupValues?.get(1) ?: "1"
+                        log("[ERROR] $entry:$line · $message")
+                        log("Проверьте WGSL или смените режим в 3D / GPU. WebGL 2 доступен отдельно.")
+                    }
+                }
+            }
+            gpuView = view
+            pane.addView(view)
+        }) {
+            val config = folder.inside("base.json")
+            if (config.isFile) {
+                val gpu = org.json.JSONObject(config.readText()).optJSONObject("gpu")
+                vertices = gpu?.optInt("vertices",3) ?: 3
+                instances = gpu?.optInt("instances",1) ?: 1
+            }
+            require(vertices > 0 && vertices % 3 == 0 && instances > 0) {
+                "base.json · vertices должно быть кратно 3, instances должно быть положительным"
+            }
+            source = folder.inside(entry).readText()
+        }
+    }
+
+    private fun backendMenu() {
+        AlertDialog.Builder(this).setTitle("wgpu · со следующего запуска")
+            .setSingleChoiceItems(gpuModes,prefs.getInt("gpuBackend",0)) { dialog,index ->
+                prefs.edit().putInt("gpuBackend",index).apply()
+                dialog.dismiss()
+                log("wgpu · ${gpuModes[index]}")
+            }.show()
+    }
+
     private fun graphicsMenu() {
         AlertDialog.Builder(this).setTitle("Графика и библиотеки")
             .setItems(arrayOf("Диагностика WebGL 2","Открыть GLB / glTF в файлах",
-                "Добавить Three.js r180 в проект","Новый проект WebGL 2")) { _, i ->
+                "Добавить Three.js r180 в проект","Новый проект WebGL 2",
+                "Новый проект wgpu · WGSL","Режим wgpu · " + gpuModes[prefs.getInt("gpuBackend",0)])) { _, i ->
                 when (i) {
                     0 -> command("gpu")
                     1 -> browse()
                     2 -> command("js install three")
                     3 -> promptName("Имя проекта","WebGL") { command("webgl $it") }
+                    4 -> promptName("Имя проекта","Native3D") { command("wgpu $it") }
+                    5 -> backendMenu()
                 }
             }.show()
     }
@@ -322,7 +374,7 @@ class MainActivity : Activity() {
     private fun newProject() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
         val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
-        val options = listOf("main.py", "main.js", "index.html", "WebGL 2 · Three.js")
+        val options = listOf("main.py", "main.js", "index.html", "WebGL 2 · Three.js", "wgpu · WGSL")
         val type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
         }
@@ -332,7 +384,8 @@ class MainActivity : Activity() {
             .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
                 val name = field.text.toString().trim()
                 val entry = options[type.selectedItemPosition]
-                if (type.selectedItemPosition == options.lastIndex) command("webgl $name")
+                if (type.selectedItemPosition == options.lastIndex) command("wgpu $name")
+                else if (type.selectedItemPosition == 3) command("webgl $name")
                 else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
             }.show()
     }
@@ -437,13 +490,15 @@ class MainActivity : Activity() {
         editor.hideSuggestions()
         when (name.substringAfterLast('.')) {
             "py" -> syncPackages(folder, name)
+            "wgsl" -> nativePreview(folder,name)
             in sources -> dependencies(folder,name,run=true)
-            else -> log("Откройте HTML, JS или Python")
+            else -> log("Откройте WGSL, HTML, JS или Python")
         }
     }
 
     private val help = """grep TEXT · errors · restart
 deps sync · deps sync --offline · deps list · deps check
+wgpu NAME · backend auto|vulkan|gles
 gpu · model PATH · webgl NAME · js install three · history
 projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
@@ -735,7 +790,7 @@ cache info · cache clear"""
         if (line == "fullscreen") { expandPreview(); return }
         if (line == "restart" && python != null) python?.stop()
         if (busy) { log("Дождитесь завершения операции"); return }
-        if (!accepted && line.substringBefore(' ') in setOf("new","webgl","open","use","git","unzip","zip","start")) {
+        if (!accepted && line.substringBefore(' ') in setOf("new","wgpu","webgl","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
             return
         }
@@ -744,6 +799,20 @@ cache info · cache clear"""
         val name = path.text.toString()
         log("$ $line")
         when (line.substringBefore(' ')) {
+            "wgpu" -> job {
+                select(store.create(arg) { dir ->
+                    assets.open("graphics/main.wgsl").use { dir.inside("main.wgsl").replaceFrom(it) }
+                    dir.inside("base.json").writeText("""{"gpu":{"vertices":9216,"instances":1}}""")
+                })
+            }
+            "backend" -> {
+                val index = listOf("auto","vulkan","gles").indexOf(arg)
+                if (index < 0) backendMenu()
+                else {
+                    prefs.edit().putInt("gpuBackend",index).apply()
+                    log("wgpu · ${gpuModes[index]}")
+                }
+            }
             "gpu" -> graphics()
             "model" -> graphics(arg)
             "webgl" -> job {
@@ -1083,7 +1152,7 @@ cache info · cache clear"""
     }
 
     private fun expandPreview() {
-        if (browser == null) { log("Сначала запустите веб-проект"); return }
+        if (browser == null && gpuView == null) { log("Сначала запустите графический проект"); return }
         if (fullScreen) return
         fullScreen = true
         for (i in 0 until column.childCount) {
@@ -1106,11 +1175,19 @@ cache info · cache clear"""
     private fun closePreview() {
         if (bridge != null) python?.stop()
         restoreLayout()
+        gpuView?.let { it.stop(); pane.removeView(it) }
+        gpuView = null
         browser?.let { pane.removeView(it); it.destroy() }
         browser = null
     }
 
+    override fun onResume() {
+        super.onResume()
+        gpuView?.active(true)
+    }
+
     override fun onPause() {
+        gpuView?.active(false)
         if (!dirty() && opened.isNotEmpty()) draft.delete()
         if (dirty()) {
             val code = editor.text.toString()
@@ -1124,7 +1201,7 @@ cache info · cache clear"""
     override fun onBackPressed() {
         when {
             fullScreen -> restoreLayout()
-            browser != null -> closePreview()
+            browser != null || gpuView != null -> closePreview()
             else -> super.onBackPressed()
         }
     }

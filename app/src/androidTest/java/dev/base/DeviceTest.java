@@ -116,6 +116,27 @@ public class DeviceTest extends Instrumentation {
         waitForIdleSync();
     }
 
+    private void nativePixels() throws Exception {
+        AtomicReference<Boolean> colored = new AtomicReference<>(false);
+        waitUntil("wgpu shaded pixels", () -> {
+            runOnMainSync(() -> {
+                android.view.TextureView surface = (android.view.TextureView) find(root,
+                        v -> "Native GPU".equals(v.getContentDescription()));
+                if (surface == null || !surface.isAvailable()) return;
+                android.graphics.Bitmap image = surface.getBitmap(80, 80);
+                if (image == null) return;
+                int count = 0;
+                for (int y=0;y<80;y++) for (int x=0;x<80;x++) {
+                    int color = image.getPixel(x,y);
+                    if (android.graphics.Color.blue(color)>100 && android.graphics.Color.green(color)>60) count++;
+                }
+                image.recycle();
+                colored.set(count>30);
+            });
+            return colored.get();
+        });
+    }
+
     private void test() throws Exception {
         Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -273,6 +294,28 @@ public class DeviceTest extends Instrumentation {
         waitText(gpu ? "THREE_READY" : "WebGL 2 недоступен");
         if (gpu) phase += "_WEBGL2";
         else phase += "_NO_WEBGL2";
+        runOnMainSync(activity::onBackPressed);
+        command("wgpu nativeScene");
+        waitText("fn turn(");
+        tap("Пуск");
+        waitText("wgpu ✓");
+        nativePixels();
+        runOnMainSync(activity::onBackPressed);
+        command("backend gles");
+        tap("Пуск");
+        waitText("wgpu ✓ OpenGL ES");
+        nativePixels();
+        command("fullscreen");
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(activity::onBackPressed);
+        runOnMainSync(() -> {
+            EditText code = (EditText) find(root, v -> "Code".equals(v.getContentDescription()));
+            code.setText("invalid shader");
+        });
+        tap("Пуск");
+        waitText("[ERROR] main.wgsl:");
+        command("backend auto");
+        phase += "_WGPU";
     }
 
     @Override public void onStart() {

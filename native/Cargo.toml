@@ -8,4 +8,11 @@ crate-type = ["cdylib"]
 
 [profile.release]
 strip = "symbols"
-lto = true
+lto = false
+opt-level = 2
+
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { version = "24.0.5", default-features = false, features = ["wgsl"] }
+pollster = "0.4"
+raw-window-handle = "0.6"
+jni = "0.21.1"

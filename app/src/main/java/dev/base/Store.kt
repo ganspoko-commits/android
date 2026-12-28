@@ -60,12 +60,13 @@ fun File.describe(): String {
         obj.optString("main").removePrefix("./").takeIf { it.isNotBlank() }?.let { entries += it }
         info += "package.json: ${obj.optJSONObject("dependencies") ?: "{}"}"
     }
-    entries += listOf("index.html","main.py","app.py","__main__.py","main.js","index.js","main.mjs",
+    entries += listOf("index.html","main.py","app.py","__main__.py","main.js","index.js","main.mjs","main.wgsl","src/main.wgsl",
         "src/main.py","src/app.py","src/__main__.py","src/index.html","src/main.js","src/index.js",
         "public/index.html","dist/index.html","web/index.html")
     val entry = entries.firstOrNull { it.substringAfterLast('.') in sources && inside(it).isFile }
         ?: listFiles()?.singleOrNull { it.isFile && it.extension in sources }?.name
     if (entry != null) info += when (entry.substringAfterLast('.')) {
+        "wgsl" -> "Rust · wgpu · WGSL"
         "py" -> "Python 3.12"
         "html","htm" -> "HTML · WebView"
         else -> "JavaScript · ES modules"
@@ -75,7 +76,7 @@ fun File.describe(): String {
     return (listOf(entry ?: "Выберите файл") + info).joinToString("\n")
 }
 
-val sources = setOf("html","htm","js","mjs","py")
+val sources = setOf("html","htm","js","mjs","py","wgsl")
 
 class Store(val base: File) {
     val projects = base.resolve("projects")
@@ -121,7 +122,7 @@ class Modules(private val root: File) {
             val version = token(manifest.getString("version"))
             require(manifest.getInt("apiVersion") == 1 && manifest.getJSONArray("capabilities").length() == 0)
             val entry = manifest.getString("entry")
-            require(payload.inside(entry).isFile && entry.substringAfterLast('.') in sources - "py")
+            require(payload.inside(entry).isFile && entry.substringAfterLast('.') in sources - setOf("py","wgsl"))
             val versions = root.inside("$id/versions")
             versions.mkdirs()
             val dest = versions.inside(version)

@@ -1,4 +1,6 @@
 //! Shared C and JNI interface. Callers own the original descriptors and their offsets.
+#[cfg(target_os = "android")]
+mod gpu;
 mod lines;
 use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::File;
