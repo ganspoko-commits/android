@@ -15,7 +15,7 @@ import android.widget.*
 
 fun Context.dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-private fun Context.tile(fill: Int) = RippleDrawable(
+fun Context.tile(fill: Int) = RippleDrawable(
     ColorStateList.valueOf(0x33ffffff), GradientDrawable().apply {
         cornerRadius = dp(12).toFloat()
         setColor(fill)

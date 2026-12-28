@@ -490,6 +490,9 @@ class MainActivity : Activity() {
         }
         menu.item("Экспорт проекта в ZIP","Архив с кодом и ресурсами") { command("zip") }
         menu.section("Среда разработки")
+        menu.item("История JSON","Просмотреть и отменить последнее обновление") { updatePreview(null) }
+        menu.item("Компоненты","Зависимости и модули",::components)
+        menu.item("Настройки","Доступ и графика",::settings)
         menu.item("3D / GPU","Модели, WebGL, Three.js, Vulkan и OpenGL ES",::graphicsMenu)
         menu.item("Зависимости","Проверить и установить недостающие библиотеки") { command("deps sync") }
         menu.item("Пакеты","Показать библиотеки в терминале") { command("deps list") }
@@ -699,18 +702,152 @@ cache info · cache clear"""
         output.append("$msg\n")
     }
 
-    private fun job(after: () -> Unit = {}, action: () -> Unit) {
+    private fun job(after: () -> Unit = {}, lockEditor:Boolean = false, action: () -> Unit) {
         if (busy) { log("Дождитесь завершения операции"); return }
         busy = true
+        if (lockEditor) editor.isEnabled = false
         progress.visibility = View.VISIBLE
         worker.execute {
             val result = runCatching { action() }
             runOnUiThread {
                 busy = false
                 if (!isDestroyed) {
+                    if (lockEditor) editor.isEnabled = true
                     progress.visibility = View.INVISIBLE
                     result.fold({ after() }, { showConsole(true); log(it.toString()) })
                 }
+            }
+        }
+    }
+
+    private lateinit var frame:FrameLayout
+    private var dashboard:View? = null
+
+    private fun showEditor() {
+        dashboard?.let { frame.removeView(it) }
+        dashboard = null
+        column.visibility = View.VISIBLE
+    }
+
+    private fun openHome() {
+        if (busy) { toast("Сначала завершите текущую операцию"); return }
+        if (dashboard != null) return
+        closePreview()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(column.windowToken,0)
+        val home = Home(this)
+        fun link(name:String, note:String, action:()->Unit) = Triple(name,note,{ showEditor(); action() })
+        val location = if (project.isInternalProject(filesDir)) "Внутри Base" else project.path
+        home.project(project.name,location,opened + if (dirty()) " · есть правки" else "",
+            ::showEditor,{ showEditor(); command("restart") })
+        home.section("Начать работу")
+        home.grid(
+            link("Создать","Новый проект",::newProject),
+            link("Вставить код","Новый файл в отдельном проекте",::snippet),
+            link("Импорт","ZIP или файл",::pickFile),
+            link("Мои проекты","Открыть или сохранить ZIP",::projectsMenu))
+        home.section("Проект · " + project.name)
+        home.grid(
+            link("Правки JSON","Вставить и проверить") { updateInput() },
+            link("История","Откат обновления") { updatePreview(null) },
+            link("Файлы","Дерево проекта") { projectTree(project,::openAsset,::browse,::projectQuery) },
+            link("Ресурсы","Модели, звук, текстуры") {
+                runCatching { browse(project.inside("assets").apply { mkdirs() }) }.onFailure { toast(it.toString()) }
+            },
+            link("Компоненты","Пакеты и модули",::components),
+            link("Терминал","Команды и журнал") { showConsole(true); shell.showKeyboard() },
+            link("3D / GPU","Графика и диагностика",::graphicsMenu),
+            link("Ошибки","Перейти к строке") { command("errors") })
+        home.section("Устройство")
+        home.grid(link("Телефон","Папки и документы",::deviceFiles),
+            link("Настройки","Разрешения и графика",::settings))
+        column.visibility = View.GONE
+        frame.addView(home.screen)
+        dashboard = home.screen
+        home.screen.requestFocus()
+    }
+
+    private fun components() {
+        val menu = Actions(this,"Компоненты",project.name)
+        menu.item("Проверить зависимости","Предложить установку недостающих пакетов") { command("deps sync") }
+        menu.item("Установленные пакеты","Показать в терминале") { showConsole(true); command("deps list") }
+        menu.item("Установить Python-пакет","PyPI или файл .whl в проекте") {
+            promptName("Имя, имя==версия или путь к .whl","") {
+                if (it.isNotBlank()) { showConsole(true); command("pkg install " + it) }
+            }
+        }
+        menu.item("Three.js","Установить библиотеку для 3D") { command("js install three") }
+        menu.item("Модули","Версии и установка из ZIP",::moduleMenu)
+        menu.show()
+    }
+
+    private fun settings() {
+        val menu = Actions(this,"Настройки","Base 1.3")
+        menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
+        menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
+        menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
+            command("trust reset"); toast("Доверие сброшено")
+        }
+        menu.show()
+    }
+
+    private fun snippet() {
+        blockInput("Новый проект","Код Python, HTML или JavaScript","","Далее") { code ->
+            val options = listOf("py","html","js")
+            val guess = options.indexOf(detectLanguage(code))
+            AlertDialog.Builder(this).setTitle("Сохранить без запуска")
+                .setSingleChoiceItems(arrayOf("Python · main.py","HTML · index.html","JavaScript · main.js"),guess) { d,i ->
+                    d.dismiss()
+                    val file = if (i == 1) "index.html" else "main." + options[i]
+                    switch { job { select(store.create("code-" + System.currentTimeMillis()) {
+                        it.inside(file).writeText(code)
+                    },file) } }
+                }.setNegativeButton("Отмена",null).show()
+        }
+    }
+
+    private fun updateInput(initial:String = "") {
+        blockInput("Правки · " + project.name,
+            """{"file":"main.js","edits":[{"old":"x = 1","new":"x = 2"}]}""",
+            initial,"Проверить") { updatePreview(it) }
+    }
+
+    private fun updatePreview(raw:String?):Unit = afterSaving {
+        closePreview()
+        val folder = project
+        val current = opened
+        val engine = Updates(folder,filesDir.resolve("updates").inside(folder.projectKey(filesDir)))
+        var title = folder.name
+        var result:Result<Update>? = null
+        job(after = {
+            result!!.fold({ plan ->
+                review(plan,title,{ updateInput(raw.orEmpty()) }) {
+                    if (dirty() || project != folder || opened != current || busy) {
+                        toast("Повторите просмотр после изменений")
+                    } else {
+                        approval = null
+                        job(lockEditor = true, after = { toast(if (plan.undo == null) "Обновление сохранено" else "Обновление отменено") }) {
+                            engine.commit(plan)
+                            val touched = plan.changes.firstOrNull { it.path.equals(current,true) }
+                            if (touched != null) select(folder,if (touched.after == null) null else touched.path)
+                        }
+                    }
+                }
+            },{ e ->
+                val message = AlertDialog.Builder(this).setTitle(if (raw == null) "История" else "Проверка JSON")
+                    .setMessage(e.message ?: e.toString()).setNegativeButton("Закрыть",null)
+                if (raw != null) message.setPositiveButton("Исправить") { _,_ -> updateInput(raw) }
+                message.show()
+            })
+        }) {
+            result = runCatching {
+                val plan = if (raw == null) engine.undo() else engine.preview(raw)
+                if (plan.undo != null) {
+                    val date = java.text.DateFormat.getDateTimeInstance(3,3)
+                    title = "Откат · " + date.format(java.util.Date(plan.undo.nameWithoutExtension.toLong())) +
+                        "\nВ истории · " + engine.records().size
+                }
+                plan
             }
         }
     }
@@ -722,8 +859,8 @@ cache info · cache clear"""
             setBackgroundColor(0xff101620.toInt())
             setPadding(dp(9),0,dp(9),0)
         }
-        column.fitsSystemWindows = true
-        setContentView(column)
+        frame = FrameLayout(this).apply { fitsSystemWindows = true; addView(column) }
+        setContentView(frame)
         val title = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0,dp(6),0,dp(5))
@@ -736,9 +873,8 @@ cache info · cache clear"""
             ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { projectsMenu() }
         }
+        title.addView(control("‹ Главная") { openHome() })
         title.cell(header)
-        title.addView(control("Проекты") { projectsMenu() })
-        title.addView(control("Доступ") { permissions() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         title.addView(control("Меню") { workspaceMenu() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         column.addView(title)
         val bar = LinearLayout(this)
@@ -785,7 +921,7 @@ cache info · cache clear"""
         val studio = LinearLayout(this).apply {
             setPadding(0,dp(4),0,dp(4))
         }
-        studio.cell(control("Телефон") { deviceFiles() })
+        studio.cell(control("Правки JSON") { updateInput() })
         studio.cell(control("▶ Проект") { command("restart") })
         studio.cell(control("3D / GPU") { graphicsMenu() })
         studio.cell(control("Ошибки") { command("errors") })
@@ -928,7 +1064,7 @@ cache info · cache clear"""
         project = if (restored) last!! else store.projects.resolve("local")
         if (!restored) toast("Прежняя папка недоступна. Открыта локальная рабочая область.")
         log("Base · help — команды · ls — файлы")
-        job { select(project, if (restored) prefs.getString("path", null) else null, restored) }
+        job(after = { openHome() }) { select(project, if (restored) prefs.getString("path", null) else null, restored) }
         access.firstLaunch()
     }
 
@@ -1416,7 +1552,8 @@ cache info · cache clear"""
         when {
             fullScreen -> restoreLayout()
             browser != null || gpuView != null -> closePreview()
-            else -> super.onBackPressed()
+            dashboard != null -> super.onBackPressed()
+            else -> openHome()
         }
     }
 

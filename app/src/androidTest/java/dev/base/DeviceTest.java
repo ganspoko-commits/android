@@ -206,6 +206,9 @@ public class DeviceTest extends Instrumentation {
         activity = startActivitySync(launch);
         runOnMainSync(() -> root = activity.getWindow().getDecorView());
         waitText("[local]");
+        waitText("Редактор");
+        tap("Редактор");
+        waitForIdleSync();
         File files = getTargetContext().getFilesDir();
         if ("input".equals(phase)) {
             command("new typing");
