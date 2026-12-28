@@ -14,7 +14,7 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
     private val syntax by lazy { Syntax() }
     private class SyntaxColor(rgb: Int) : ForegroundColorSpan(rgb)
     private val worker = Executors.newSingleThreadExecutor()
-    private var revision = 0L
+    @Volatile private var revision = 0L
     private var language = ""
     private val gutter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff8ca4bc.toInt()
@@ -73,10 +73,22 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
     private fun schedule() {
         revision++
         removeCallbacks(render)
-        if (!worker.isShutdown) postDelayed(render,120)
+        if (!suspended && !worker.isShutdown) postDelayed(render,120)
+    }
+
+    private var suspended = false
+
+    fun pauseAnalysis(value:Boolean) {
+        suspended = value
+        if (value) {
+            revision++
+            removeCallbacks(render)
+            hideSuggestions()
+        } else schedule()
     }
 
     private fun highlight() {
+        if (suspended) return
         val lines = layout ?: return
         val start = lines.getLineStart(lines.getLineForVertical(scrollY))
         val end = lines.getLineEnd(lines.getLineForVertical(scrollY + height))
@@ -85,6 +97,7 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
         val stamp = revision
         val mode = language
         worker.execute {
+            if (stamp != revision) return@execute
             val colors = runCatching { if (mode.isBlank()) emptyList() else syntax.colors(snapshot, mode) }
                 .getOrDefault(emptyList())
             post {
@@ -125,10 +138,10 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
     }
 
     var suggest: ((List<String>, (String) -> Unit) -> Unit)? = null
-    private var editId = 0
+    @Volatile private var editId = 0
     private val complete = Runnable {
         val end = selectionEnd
-        if (!hasFocus() || !isShown || selectionStart != end || end <= 0 || worker.isShutdown) return@Runnable
+        if (suspended || !hasFocus() || !isShown || selectionStart != end || end <= 0 || worker.isShutdown) return@Runnable
         var start = end
         while (start > 0 && (text[start-1].isLetterOrDigit() || text[start-1] in "_$")) start--
         if (end-start < 2) return@Runnable
@@ -137,6 +150,7 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
         val mode = language
         val code = text.toString()
         worker.execute {
+            if (stamp != editId) return@execute
             val items = proposals(code,mode,prefix).take(12)
             post {
                 if (stamp == editId && selectionEnd == end && hasFocus() && isShown)

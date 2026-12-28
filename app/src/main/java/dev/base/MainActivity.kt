@@ -55,7 +55,7 @@ class MainActivity : Activity() {
     private val draft by lazy { filesDir.resolve("editor/draft") }
 
     private fun dirty() = opened.isNotEmpty() &&
-        (opened != path.text.toString() || original != editor.text.toString())
+        (opened != path.text.toString() || !android.text.TextUtils.equals(original,editor.text))
 
     private fun switch(action: () -> Unit) {
         if (!dirty()) return action()
@@ -220,7 +220,11 @@ class MainActivity : Activity() {
     }
 
     private fun showAsset(file: File) {
-        val image = file.thumbnail()
+        var decoded:android.graphics.Bitmap? = null
+        job(after = { displayAsset(file,decoded) }) { decoded = file.thumbnail() }
+    }
+
+    private fun displayAsset(file:File,image:android.graphics.Bitmap?) {
         if (image == null) { log("Не удалось открыть изображение"); return }
         val picture = ImageView(this).apply {
             setImageBitmap(image)
@@ -474,6 +478,7 @@ class MainActivity : Activity() {
     private fun workspaceMenu() {
         val menu = Actions(this,"Инструменты","Проект · ${project.name}   /   Файл · ${path.text}")
         menu.item("Запустить проект","Сохранить правки и открыть точку входа") { command("restart") }
+        menu.item("Память и файлы","Монитор, размер проекта и очистка кеша",::diagnostics)
         menu.item("Найти в проекте","Поиск текста во всех исходниках",::projectQuery)
         menu.item("Ошибки и предупреждения","Перейти к строке из журнала") { command("errors") }
         menu.item("Перейти к строке","В текущем файле") { promptName("Строка","1") { command("goto $it") } }
@@ -700,6 +705,7 @@ inspect · start · run PATH · pwd · mkdir DIR · cat PATH
 tree · backup PATH · restore NAME
 cp SRC DST · crc32 PATH · zip · unzip FILE.zip
 find TEXT · next · goto N · lines PATH · line N PATH
+memory · memory on · memory off · disk
 cache info · cache clear"""
 
     private fun log(msg: String) = runOnUiThread {
@@ -731,6 +737,8 @@ cache info · cache clear"""
         dashboard?.let { frame.removeView(it) }
         dashboard = null
         column.visibility = View.VISIBLE
+        editor.pauseAnalysis(!foreground)
+        refreshMeter()
     }
 
     private fun openHome() {
@@ -764,10 +772,14 @@ cache info · cache clear"""
             link("Ошибки","Перейти к строке") { command("errors") })
         home.section("Устройство")
         home.grid(link("Телефон","Папки и документы",::deviceFiles),
-            link("Настройки","Разрешения и графика",::settings))
+            link("Настройки","Разрешения и графика",::settings),
+            link("Память","Монитор и кеш",::diagnostics),
+            link("Размер проекта","Крупные файлы") { diskReport(true) })
         column.visibility = View.GONE
         frame.addView(home.screen)
+        editor.pauseAnalysis(true)
         dashboard = home.screen
+        refreshMeter()
         home.screen.requestFocus()
     }
 
@@ -841,8 +853,81 @@ cache info · cache clear"""
         },"main.js")
     }
 
+    private lateinit var meterBar:TextView
+    private val meter by lazy { MemoryMeter(this) { meterBar.text = it.summary(this) } }
+    private var foreground = false
+    private var monitoring = false
+
+    private fun refreshMeter() {
+        val visible = monitoring && !fullScreen && dashboard == null
+        meterBar.visibility = if (visible) View.VISIBLE else View.GONE
+        meter.active(visible && foreground)
+    }
+
+    private fun toggleMeter(on:Boolean) {
+        monitoring = on
+        prefs.edit().putBoolean("meter",on).apply()
+        refreshMeter()
+    }
+
+    private fun diagnostics() {
+        if (busy) {
+            toggleMeter(!monitoring)
+            toast(if (monitoring) "Монитор включён" else "Монитор выключен")
+            return
+        }
+        lateinit var sample:MemorySample
+        var cacheBytes = 0L
+        job(after = {
+            val menu = Actions(this,"Память и файлы",sample.detail(this) +
+                "\n\nPSS учитывает долю общих страниц. Отдельные процессы Python и WebView сюда не входят. Показатели куч не суммируются с PSS.")
+            menu.item(if (monitoring) "Выключить монитор" else "Включить монитор",
+                "Строка над редактором · обновление раз в 2,5 секунды") { toggleMeter(!monitoring) }
+            menu.item("Размер проекта",project.name + " · найти самые крупные файлы") { diskReport(true) }
+            menu.item("Очистить индексы · " + sizeText(cacheBytes),"Все проекты · индексы создадутся при чтении строк") {
+                AlertDialog.Builder(this).setTitle("Удалить кеш индексов?")
+                    .setMessage("Проекты, история правок и библиотеки сохранятся.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Очистить") { _,_ ->
+                        var freed = 0L
+                        job(after = { toast("Удалено индексов на " + sizeText(freed)) }) { freed = indexes.clearIndexes() }
+                    }.show()
+            }
+            menu.item("Очистить журнал","Удалить вывод терминала и список ошибок текущего сеанса") {
+                command("clear")
+                toast("Журнал очищен")
+            }
+            menu.show()
+        }) {
+            sample = memorySample()
+            cacheBytes = indexes.lineIndexes().sumOf { it.length() }
+        }
+    }
+
+    private fun diskReport(dialog:Boolean) {
+        val folder = project
+        lateinit var report:StorageReport
+        job(after = {
+            val summary = folder.name + " · " + sizeText(report.bytes) + " · файлов " + report.count +
+                "\nБез .git и ссылок · ошибок доступа " + report.skipped
+            if (dialog) {
+                val menu = Actions(this,"Размер проекта",summary)
+                if (report.largest.isNotEmpty()) menu.section("Крупные файлы · нажмите для сведений и копирования пути")
+                for (file in report.largest) {
+                    menu.item(sizeText(file.bytes),file.path) {
+                        runCatching { assetInfo(folder,folder.inside(file.path)) }.onFailure { toast(it.toString()) }
+                    }
+                }
+                menu.show()
+            } else {
+                log(summary)
+                report.largest.forEach { log(sizeText(it.bytes) + " · " + it.path) }
+            }
+        }) { report = storageReport(folder) }
+    }
+
     private fun settings() {
-        val menu = Actions(this,"Настройки","Base 1.5")
+        val menu = Actions(this,"Настройки","Base 1.6")
         menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
         menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
         menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
@@ -937,6 +1022,17 @@ cache info · cache clear"""
         title.cell(header)
         title.addView(control("Меню") { workspaceMenu() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         column.addView(title)
+        monitoring = prefs.getBoolean("meter",false)
+        meterBar = TextView(this).apply {
+            text = "Измерение памяти…"
+            textSize = 13f
+            setTextColor(0xff81e7c2.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0,dp(3),0,dp(3))
+            visibility = View.GONE
+            setOnClickListener { diagnostics() }
+        }
+        column.addView(meterBar)
         val bar = LinearLayout(this)
         column.addView(bar)
         bar.cell(control("Файлы") { projectTree(project,::openAsset,::browse,::projectQuery) })
@@ -1293,14 +1389,20 @@ cache info · cache clear"""
                 val (text,hit) = NativeCore.indexed(file,indexes,number)
                 log((if (hit) "Кеш" else "Индекс создан") + " · $text")
             }
+            "memory" -> when (arg) {
+                "on","off" -> toggleMeter(arg == "on")
+                "" -> { showConsole(true); job { log(memorySample().detail(this)) } }
+                else -> log("memory · memory on · memory off")
+            }
+            "disk" -> { showConsole(true); diskReport(false) }
             "cache" -> job {
                 when (arg) {
                     "info" -> {
-                        val files = indexes.listFiles().orEmpty()
+                        val files = indexes.lineIndexes()
                         log("Индексов: ${files.size} · ${files.sumOf { it.length() }} байт")
                     }
                     "clear" -> {
-                        indexes.listFiles().orEmpty().filter { it.isFile }.forEach { check(it.delete()) }
+                        indexes.clearIndexes()
                         log("Кеш индексов очищен")
                     }
                     else -> log("cache info · cache clear")
@@ -1575,6 +1677,7 @@ cache info · cache clear"""
         if (browser == null && gpuView == null) { log("Сначала запустите графический проект"); return }
         if (fullScreen) return
         fullScreen = true
+        refreshMeter()
         for (i in 0 until column.childCount) {
             val child = column.getChildAt(i)
             if (child != pane) child.visibility = View.GONE
@@ -1588,6 +1691,7 @@ cache info · cache clear"""
         if (!fullScreen) return
         fullScreen = false
         for (i in 0 until column.childCount) column.getChildAt(i).visibility = View.VISIBLE
+        refreshMeter()
         showConsole(consoleShown)
         progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
     }
@@ -1603,13 +1707,22 @@ cache info · cache clear"""
 
     override fun onResume() {
         super.onResume()
+        foreground = true
+        editor.pauseAnalysis(dashboard != null)
+        refreshMeter()
+        browser?.onResume()
         gpuView?.active(true)
     }
 
     override fun onPause() {
+        foreground = false
+        editor.pauseAnalysis(true)
+        meter.active(false)
+        browser?.onPause()
         gpuView?.active(false)
-        if (!dirty() && opened.isNotEmpty()) draft.delete()
-        if (dirty()) {
+        val changed = dirty()
+        if (!changed && opened.isNotEmpty()) draft.delete()
+        if (changed) {
             val code = editor.text.toString()
             prefs.edit().putString("draftProject",project.projectKey(filesDir)).putString("draftPath",path.text.toString()).apply()
             runCatching { draft.replaceFrom(code.byteInputStream()) }.onFailure { log(it.toString()) }
@@ -1636,6 +1749,7 @@ cache info · cache clear"""
     override fun onDestroy() {
         python?.stop()
         closePreview()
+        meter.close()
         editor.dispose()
         worker.shutdown()
         super.onDestroy()

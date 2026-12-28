@@ -262,6 +262,13 @@ public class DeviceTest extends Instrumentation {
         waitText("MODULE_OPEN_2");
         runOnMainSync(activity::onBackPressed);
         runOnMainSync(activity::onBackPressed);
+        command("memory");
+        waitText("Процесс Base (PSS)");
+        command("memory on");
+        waitText("Base PSS ");
+        command("memory off");
+        command("disk");
+        waitText("ошибок доступа 0");
         command("lines loop.py");
         waitText("Индекс создан · Строк: 5");
         command("line 3 loop.py");
