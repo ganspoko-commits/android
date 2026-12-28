@@ -201,14 +201,6 @@ public class DeviceTest extends Instrumentation {
     }
 
     private void test() throws Exception {
-        Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        activity = startActivitySync(launch);
-        runOnMainSync(() -> root = activity.getWindow().getDecorView());
-        waitText("[local]");
-        waitText("Редактор");
-        tap("Редактор");
-        waitForIdleSync();
         File files = getTargetContext().getFilesDir();
         if ("export".equals(phase)) {
             File site = new File(files,"site");
@@ -230,6 +222,14 @@ public class DeviceTest extends Instrumentation {
             }
             return;
         }
+        Intent launch = new Intent().setClassName(getTargetContext(), "dev.base.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = startActivitySync(launch);
+        runOnMainSync(() -> root = activity.getWindow().getDecorView());
+        waitText("[local]");
+        waitText("Редактор");
+        tap("Редактор");
+        waitForIdleSync();
         if ("input".equals(phase)) {
             command("new typing");
             waitText("[typing]");
