@@ -208,9 +208,14 @@ public class DeviceTest extends Instrumentation {
             for (int version = 1; version <= 2; version++) {
                 String entry = version == 1 ? "main.js" : "index.html";
                 String script = "import {value} from './lib.mjs'; " +
+                    "import {ResourceManager} from '/__base/resources.js'; " +
+                    "(async()=>{const r=new ResourceManager(); " +
+                    "if(new TextDecoder().decode(await r.read('/lib.mjs',7,5))!=='const') throw Error('slice'); " +
+                    "let size=0; for await(const part of r.stream('/lib.mjs')) size+=part.byteLength; " +
+                    "if(size!==(await r.load('/lib.mjs')).byteLength) throw Error('stream'); " +
                     "const n = Number(localStorage.getItem('count') || 0) + 1;" +
                     "localStorage.setItem('count',String(n));" +
-                    "document.body.textContent='GAME_'+value+'_" + version + "_'+n;";
+                    "document.body.textContent='GAME_'+value+'_" + version + "_'+n;})();";
                 java.nio.file.Files.write(new File(site,"main.js").toPath(),script.getBytes("UTF-8"));
                 java.nio.file.Files.write(new File(site,"index.html").toPath(),
                     "<html><body><script type=module src=main.js></script></body></html>".getBytes("UTF-8"));
@@ -228,6 +233,19 @@ public class DeviceTest extends Instrumentation {
         runOnMainSync(() -> root = activity.getWindow().getDecorView());
         waitText("[local]");
         waitText("Редактор");
+        if ("input".equals(phase)) {
+            tap("ТТХ для ИИ");
+            waitUntil("AI profile copied", () -> {
+                AtomicReference<String> copied = new AtomicReference<>("");
+                runOnMainSync(() -> {
+                    android.content.ClipData clip = activity.getSystemService(android.content.ClipboardManager.class).getPrimaryClip();
+                    if (clip != null) copied.set(clip.getItemAt(0).getText().toString());
+                });
+                return copied.get().contains("ResourceManager") && copied.get().contains("deps sync --offline");
+            });
+            confirm("Закрыть");
+            waitForIdleSync();
+        }
         tap("Редактор");
         waitForIdleSync();
         if ("input".equals(phase)) {

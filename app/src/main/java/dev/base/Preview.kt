@@ -111,10 +111,11 @@ fun preview(context: MainActivity, root: File, entry: String, log: (String) -> U
                         else -> URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
                     }
                     val input = if (path == "__base/bridge.js") context.assets.open("bridge.js")
+                    else if (path == "__base/resources.js") context.assets.open("resources.js")
                     else if (asset != null) context.assets.open("graphics/$asset") else if (wrapper && !graphics) {
                         val src = JSONObject.quote("/" + android.net.Uri.encode(entry, "/"))
                         "<!doctype html><meta charset=utf-8><script type=module>import $src</script>".byteInputStream()
-                    } else root.inside(path).inputStream()
+                    } else dev.base.player.Slice.open(root.inside(path).inputStream(), r.url.getQueryParameter("__base_slice"))
                     WebResourceResponse(mime, null, 200, "OK", mapOf(
                         "Content-Security-Policy" to "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' $wasmPolicy blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; form-action 'none'; object-src 'none'",
                         "Cache-Control" to "no-store"

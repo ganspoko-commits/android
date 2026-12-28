@@ -6,6 +6,8 @@ import org.json.JSONTokener
 import java.io.File
 import java.nio.file.Files
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class Block(val offset:Int, val old:String, val replacement:String)
 data class Change(val path:String, val before:String?, val after:String?, val blocks:List<Block>)
@@ -100,12 +102,18 @@ class Updates(private val root:File, private val history:File) {
     }
 
     fun records() = history.listFiles().orEmpty().filter {
-        it.extension == "json" && it.nameWithoutExtension.toLongOrNull() != null
+        it.extension in setOf("json","gz") && it.nameWithoutExtension.toLongOrNull() != null && it.isFile
     }.sortedByDescending { it.nameWithoutExtension.toLong() }
 
     fun undo():Update {
         val record = records().firstOrNull() ?: error("У проекта пока нет обновлений")
-        val data = JSONArray(record.readText())
+        val data = if (record.extension == "gz") {
+            val result = JSONArray()
+            GZIPInputStream(record.inputStream()).bufferedReader().useLines { lines ->
+                lines.forEach { result.put(JSONObject(it)) }
+            }
+            result
+        } else JSONArray(record.readText())
         return Update((0 until data.length()).map { i ->
             val item = data.getJSONObject(i)
             val name = item.string("file")
@@ -126,7 +134,7 @@ class Updates(private val root:File, private val history:File) {
     private fun write(path:String, value:String?) {
         val file = target(path)
         if (value == null) Files.delete(file.toPath())
-        else value.byteInputStream().use { file.replaceFrom(it) }
+        else file.atomicWrite({ out -> out.bufferedWriter().use { it.write(value) } })
     }
 
     fun commit(plan:Update) {
@@ -134,20 +142,24 @@ class Updates(private val root:File, private val history:File) {
         require(plan.undo == null || last == plan.undo) { "История изменилась" }
         plan.changes.forEach(::checkSource)
         val stamp = maxOf(System.currentTimeMillis(),(last?.nameWithoutExtension?.toLong() ?: 0L)+1)
-        val backup = history.resolve("$stamp.json")
+        val backup = history.resolve("$stamp.gz")
         if (plan.undo == null) {
-            val data = JSONArray()
-            for (c in plan.changes) {
-                val blocks = JSONArray()
-                var delta = 0
-                for (b in c.blocks) {
-                    blocks.put(JSONArray().put(b.offset+delta).put(b.replacement).put(b.old))
-                    delta += b.replacement.length-b.old.length
+            backup.atomicWrite({ out ->
+                GZIPOutputStream(out).bufferedWriter().use { writer ->
+                    for (c in plan.changes) {
+                        val blocks = JSONArray()
+                        var delta = 0
+                        for (b in c.blocks) {
+                            blocks.put(JSONArray().put(b.offset+delta).put(b.replacement).put(b.old))
+                            delta += b.replacement.length-b.old.length
+                        }
+                        val record = JSONObject().put("file",c.path).put("before",c.before)
+                            .put("after",c.after).put("blocks",blocks)
+                        writer.write(record.toString())
+                        writer.newLine()
+                    }
                 }
-                data.put(JSONObject().put("file",c.path).put("before",c.before)
-                    .put("after",c.after).put("blocks",blocks))
-            }
-            data.toString().byteInputStream().use { backup.replaceFrom(it) }
+            })
         }
         val done = mutableListOf<Change>()
         try {

@@ -12,7 +12,7 @@ android {
         targetSdk 35
         testInstrumentationRunner 'dev.base.DeviceTest'
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
-        versionName "2.0"
+        versionName "2.1"
         manifestPlaceholders = [appLabel: 'Base']
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
@@ -58,6 +58,7 @@ def playerAssets = layout.buildDirectory.dir('generated/playerAssets')
 android.sourceSets.main.assets.srcDir(playerAssets)
 def playerBuild = tasks.register('buildPlayer', Exec) {
     inputs.files(rootProject.fileTree('player'), file('src/main/assets/bridge.js'))
+    inputs.files(file('src/main/assets/resources.js'),file('src/main/java/dev/base/player/Slice.java'))
     outputs.dir(playerAssets)
     commandLine 'bash', rootProject.file('player/build.sh'), android.sdkDirectory, playerAssets.get().asFile
 }

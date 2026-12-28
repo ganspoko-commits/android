@@ -11,8 +11,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$out" "$tmp/classes"
 "$tools/aapt2" link -I "$lib" --manifest AndroidManifest.xml -o "$tmp/stub.apk"
 unzip -p "$tmp/stub.apk" AndroidManifest.xml > "$out/manifest.bin"
-javac --release 8 -classpath "$lib" -d "$tmp/classes" Player.java
+javac --release 8 -classpath "$lib" -d "$tmp/classes" Player.java ../app/src/main/java/dev/base/player/Slice.java
 "$tools/d8" --min-api 26 --release --lib "$lib" --output "$tmp" "$tmp"/classes/dev/base/player/*.class
 cp "$tmp/classes.dex" "$out/code.bin"
 sed -n '/^export async function wasm(/,$p' ../app/src/main/assets/bridge.js > "$out/wasm.js"
 test -s "$out/wasm.js"
+cp ../app/src/main/assets/resources.js "$out/resources.js"

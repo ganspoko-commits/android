@@ -82,8 +82,25 @@ fun gameFiles(root:File, spec:GameSpec):List<GameFile> {
 fun GameSpec.pack(root:File, files:List<GameFile>, output:File, asset:(String)->InputStream) {
     require(files.any { it.path == entry })
     ZipOutputStream(output.outputStream().buffered()).use { zip ->
-        fun add(path:String,write:()->Unit) {
-            zip.putNextEntry(ZipEntry(path))
+        fun add(path:String,source:File? = null,write:()->Unit) {
+            val item = ZipEntry(path)
+            // Store large assets uncompressed so AssetManager can seek without inflating them.
+            if (source != null && source.length() >= 1024L*1024) {
+                val crc = java.util.zip.CRC32()
+                source.inputStream().use { input ->
+                    val bytes = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(bytes)
+                        if (n < 0) break
+                        crc.update(bytes,0,n)
+                    }
+                }
+                item.method = ZipEntry.STORED
+                item.size = source.length()
+                item.compressedSize = item.size
+                item.crc = crc.value
+            }
+            zip.putNextEntry(item)
             write()
             zip.closeEntry()
         }
@@ -91,12 +108,13 @@ fun GameSpec.pack(root:File, files:List<GameFile>, output:File, asset:(String)->
         add("classes.dex") { asset("code.bin").use { it.copyTo(zip) } }
         add("assets/start.bin") { DataOutputStream(zip).writeUTF(entry) }
         add("assets/wasm.js") { asset("wasm.js").use { it.copyTo(zip) } }
+        add("assets/resources.js") { asset("resources.js").use { it.copyTo(zip) } }
         for (f in files) {
             val file = root.inside(f.path)
             require(file.isFile && file.lastModified() == f.modified && file.length() == f.bytes) {
                 "Изменился файл " + f.path + ". Повторите экспорт"
             }
-            add("assets/site/" + f.path) {
+            add("assets/site/" + f.path,file) {
                 val n = file.inputStream().use { it.copyTo(zip,65536) }
                 require(n == f.bytes && file.lastModified() == f.modified) { "Файл изменился · " + f.path }
             }

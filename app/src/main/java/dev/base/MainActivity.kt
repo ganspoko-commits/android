@@ -52,9 +52,15 @@ class MainActivity : Activity() {
     private lateinit var header: TextView
     private lateinit var progress: ProgressBar
     private lateinit var shell: EditText
-    private val draft by lazy { filesDir.resolve("editor/draft") }
+    private val legacyDraft by lazy { filesDir.resolve("editor/draft") }
+    private val draft by lazy { filesDir.resolve("editor/session.bin") }
+    private var revision = "absent"
+    private var currentPage:EditorPage? = null
+    private lateinit var pageButton:Button
+    private var typing:android.text.method.KeyListener? = null
+    private val journal by lazy { TerminalBuffer(output) }
 
-    private fun dirty() = opened.isNotEmpty() &&
+    private fun dirty() = currentPage == null && opened.isNotEmpty() &&
         (opened != path.text.toString() || !android.text.TextUtils.equals(original,editor.text))
 
     private fun switch(action: () -> Unit) {
@@ -67,28 +73,35 @@ class MainActivity : Activity() {
     }
 
     private fun saveThen(next: () -> Unit) {
+        if (currentPage != null) { toast("Для редактирования нажмите «Стр.»"); return }
+        val expected = revision
+        val same = path.text.toString() == opened
+        var nextRevision = expected
         val folder = project
         val name = path.text.toString()
         val code = editor.text.toString()
-        val save = {
-            job(after = {
+        val save = { overwrite:Boolean ->
+            job(lockEditor=true,after = {
                     tabs.select(folder.projectKey(filesDir),name,editor.selectionStart)
                     editor.languageFor(name)
                     original = code
                     opened = name
-                    draft.delete()
+                    legacyDraft.delete()
+                    revision = nextRevision
+                    if (!dirty()) DraftStore.put(draft,null)
                     log("✓ $name")
                     if (!dirty()) next()
             }) {
-                folder.inside(name).replaceFrom(code.byteInputStream())
+                val target = folder.inside(name)
+                nextRevision = target.saveChecked(code,if (same) expected else if (overwrite) null else "absent")
                 remember(folder,name)
             }
         }
         val destination = runCatching { folder.inside(name) }.getOrElse { log("Проверьте путь"); return }
         if (name != opened && destination.exists()) {
             AlertDialog.Builder(this).setTitle("Заменить $name?")
-                .setPositiveButton("Заменить") { _,_ -> save() }.setNegativeButton("Отмена",null).show()
-        } else save()
+                .setPositiveButton("Заменить") { _,_ -> save(true) }.setNegativeButton("Отмена",null).show()
+        } else save(false)
     }
 
     private fun search() {
@@ -110,6 +123,7 @@ class MainActivity : Activity() {
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 query = term.text.toString()
+                if (currentPage != null || busy) { toast("Редактирование недоступно"); return@setOnClickListener }
                 if (query.isNotEmpty() && editor.text.contains(query)) {
                     val updated = editor.text.toString().replace(query,replacement.text.toString())
                     editor.text.replace(0,editor.length(),updated)
@@ -205,6 +219,7 @@ class MainActivity : Activity() {
     }
 
     private fun runDetected() {
+        if (currentPage != null) { command("run"); return }
         val name = path.text.toString()
         val detected = if (original.isBlank() && name == opened) detectLanguage(editor.text.toString()) else null
         if (detected == null || detected == name.substringAfterLast('.') || busy) {
@@ -239,7 +254,6 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private var logStart = 0
 
     private fun openAsset(file: File) {
         val relative = file.relativeTo(project).invariantSeparatorsPath
@@ -254,6 +268,7 @@ class MainActivity : Activity() {
 
     private fun jump(hit: Location, length: Int = 0) {
         fun position() {
+            if (currentPage != null) { command("line " + hit.line + " " + opened); return }
             closePreview()
             val code = editor.text
             var start = 0
@@ -271,7 +286,7 @@ class MainActivity : Activity() {
         if (opened == hit.path) position()
         else switch {
             val root = project
-            job(after = { if (opened == hit.path) position() }) {
+            job(lockEditor=true,after = { if (opened == hit.path) position() }) {
                 require(root.inside(hit.path).isFile)
                 select(root,hit.path)
             }
@@ -298,7 +313,7 @@ class MainActivity : Activity() {
     }
 
     private fun problems() {
-        val snapshot = output.text.substring(logStart.coerceAtMost(output.length()))
+        val snapshot = journal.current()
         val root = project
         var hits = emptyList<Location>()
         job(after = {
@@ -433,7 +448,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Работать прямо в этой папке?")
             .setMessage("${folder.path}\n\nИзменения будут записываться сюда. Код проекта сможет читать файлы этой папки. Выбирайте отдельную папку проекта.")
             .setNegativeButton("Отмена",null)
-            .setPositiveButton("Открыть") { _,_ -> switch { job { select(checkedFolder(folder.path)) } } }.show()
+            .setPositiveButton("Открыть") { _,_ -> switch { job(lockEditor=true) { select(checkedFolder(folder.path)) } } }.show()
     }
 
     private fun importDeviceFile(file:File) {
@@ -442,7 +457,7 @@ class MainActivity : Activity() {
             .setMessage(if (archive) "Распаковать как новый проект внутри Base?" else "Скопировать в проект ${project.name}?")
             .setNegativeButton("Отмена",null)
             .setPositiveButton("Импорт") { _,_ -> switch {
-                job(after = { toast("Импортировано · ${file.name}") }) {
+                job(lockEditor=true,after = { toast("Импортировано · ${file.name}") }) {
                     if (archive) file.inputStream().use { select(store.importProject(it)) }
                     else {
                         val dest = project.inside(file.name)
@@ -489,7 +504,7 @@ class MainActivity : Activity() {
             runCatching { browse(project.inside("assets").apply { mkdirs() }) }.onFailure { toast(it.toString()) }
         }
         menu.item("Сохранить файл как…","Выбрать новое имя внутри проекта") {
-            promptName("Путь относительно проекта",path.text.toString()) { path.setText(it); command("save") }
+            if (currentPage != null) pageMenu() else promptName("Путь относительно проекта",path.text.toString()) { path.setText(it); command("save") }
         }
         menu.item("Экспорт текущего файла","Сохранить в выбранном месте телефона") {
             afterSaving { command("export " + opened) }
@@ -533,7 +548,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("Новый файл").setView(field)
                     .setPositiveButton("Создать") { _,_ ->
                         val filename = field.text.toString()
-                        switch { job {
+                        switch { job(lockEditor=true) {
                             val file = dir.inside(filename)
                             file.parentFile!!.mkdirs()
                             require(file.createNewFile()) { "Файл существует" }
@@ -578,7 +593,7 @@ class MainActivity : Activity() {
                 else if (type.selectedItemPosition == 6) command("physics 3d $name")
                 else if (type.selectedItemPosition == 4) command("wgpu $name")
                 else if (type.selectedItemPosition == 3) command("webgl $name")
-                else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
+                else switch { job(lockEditor=true) { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
             }.show()
     }
 
@@ -710,9 +725,7 @@ find TEXT · next · goto N · lines PATH · line N PATH
 memory · memory on · memory off · disk
 cache info · cache clear"""
 
-    private fun log(msg: String) = runOnUiThread {
-        output.append("$msg\n")
-    }
+    private fun log(msg: String) = journal.append("$msg\n")
 
     private fun job(after: () -> Unit = {}, lockEditor:Boolean = false, action: () -> Unit) {
         if (busy) { log("Дождитесь завершения операции"); return }
@@ -749,7 +762,7 @@ cache info · cache clear"""
         closePreview()
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(column.windowToken,0)
-        val home = Home(this)
+        val home = Home(this) { aiSpecs(help) }
         fun link(name:String, note:String, action:()->Unit) = Triple(name,note,{ showEditor(); action() })
         val location = if (project.isInternalProject(filesDir)) "Внутри Base" else project.path
         home.project(project.name,location,opened + if (dirty()) " · есть правки" else "",
@@ -882,6 +895,9 @@ cache info · cache clear"""
         }
         lateinit var sample:MemorySample
         var cacheBytes = 0L
+        var archives = emptyList<File>()
+        var historySize = 0L
+        val folder = project
         job(after = {
             val menu = Actions(this,"Память и файлы",sample.detail(this) +
                 "\n\nPSS учитывает долю общих страниц. Отдельные процессы Python и WebView сюда не входят. Показатели куч не суммируются с PSS.")
@@ -897,6 +913,18 @@ cache info · cache clear"""
                         job(after = { toast("Удалено индексов на " + sizeText(freed)) }) { freed = indexes.clearIndexes() }
                     }.show()
             }
+            if (archives.size > 1) menu.item("История JSON · " + sizeText(historySize),
+                "Оставить последнее обновление · всего " + archives.size) {
+                AlertDialog.Builder(this).setTitle("Оставить последнюю копию?")
+                    .setMessage("Для " + folder.name + " будет удалено старых копий " + (archives.size-1) +
+                        ". Отменить эти правки будет нельзя.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Удалить старые") { _,_ ->
+                        job(after = { toast("Последняя копия сохранена") }) {
+                            archives.drop(1).forEach { check(it.delete()) }
+                        }
+                    }.show()
+            }
             menu.item("Очистить журнал","Удалить вывод терминала и список ошибок текущего сеанса") {
                 command("clear")
                 toast("Журнал очищен")
@@ -905,6 +933,8 @@ cache info · cache clear"""
         }) {
             sample = memorySample()
             cacheBytes = indexes.lineIndexes().sumOf { it.length() }
+            archives = Updates(folder,filesDir.resolve("updates").inside(folder.projectKey(filesDir))).records()
+            historySize = archives.sumOf { it.length() }
         }
     }
 
@@ -982,7 +1012,7 @@ cache info · cache clear"""
     }
 
     private fun settings() {
-        val menu = Actions(this,"Настройки","Base 2.0")
+        val menu = Actions(this,"Настройки","Base 2.1")
         menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
         menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
         menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
@@ -999,7 +1029,7 @@ cache info · cache clear"""
                 .setSingleChoiceItems(arrayOf("Python · main.py","HTML · index.html","JavaScript · main.js"),guess) { d,i ->
                     d.dismiss()
                     val file = if (i == 1) "index.html" else "main." + options[i]
-                    switch { job { select(store.create("code-" + System.currentTimeMillis()) {
+                    switch { job(lockEditor=true) { select(store.create("code-" + System.currentTimeMillis()) {
                         it.inside(file).writeText(code)
                     },file) } }
                 }.setNegativeButton("Отмена",null).show()
@@ -1123,9 +1153,11 @@ cache info · cache clear"""
         }
         val fileRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         fileRow.cell(path)
+        pageButton = control("Стр.") { pageMenu() }.apply { visibility = View.GONE }
+        fileRow.addView(pageButton)
         fileRow.addView(control("Вставить") {
             closePreview()
-            editor.pasteClipboard(singleLine=false)
+            if (currentPage != null) pageMenu() else if (!busy) editor.pasteClipboard(singleLine=false)
         }.apply { contentDescription = "Paste code" })
         fileRow.addView(control("Поиск") { search() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         column.addView(fileRow)
@@ -1144,6 +1176,7 @@ cache info · cache clear"""
         pane = FrameLayout(this)
         column.addView(pane, LinearLayout.LayoutParams(-1, 0, 3f))
         editor = CodeEditor(this).apply { enableTyping() }
+        typing = editor.keyListener
         pane.addView(editor)
         strip.addView(completionStrip(editor,tabs),FrameLayout.LayoutParams(-1,-2))
         editor.setOnFocusChangeListener { _, focused -> if (!focused) editor.hideSuggestions() }
@@ -1275,38 +1308,83 @@ cache info · cache clear"""
         project = if (restored) last!! else store.projects.resolve("local")
         if (!restored) toast("Прежняя папка недоступна. Открыта локальная рабочая область.")
         log("Base · help — команды · ls — файлы")
-        job(after = { openHome() }) { select(project, if (restored) prefs.getString("path", null) else null, restored) }
+        job(lockEditor=true,after = { openHome() }) { select(project, if (restored) prefs.getString("path", null) else null, restored) }
         access.firstLaunch()
     }
 
-    private fun select(folder: File, preferred: String? = null, restore: Boolean = false) {
+    private fun pageMenu() {
+        val page = currentPage ?: return
+        val folder = project
+        val name = opened
+        val menu = Actions(this,"Просмотр · $name","Страница " + (page.index+1) + " из " + (page.last+1) +
+            " · файл на диске не изменяется")
+        fun move(index:Long) {
+            var next:EditorPage? = null
+            job(after = {
+                currentPage = next
+                editor.setText(next!!.text)
+                editor.setSelection(0)
+                editor.scrollTo(0,0)
+                pageButton.text = "Стр. " + (next!!.index+1)
+            }) { next = folder.inside(name).page(index) }
+        }
+        if (page.index > 0) menu.item("Назад","Предыдущая страница") { move(page.index-1) }
+        if (page.index < page.last) menu.item("Далее","Следующая страница") { move(page.index+1) }
+        menu.item("Перейти к странице","От 1 до " + (page.last+1)) {
+            promptName("Номер страницы","") { value ->
+                val n = value.toLongOrNull()
+                if (n != null && n in 1..page.last+1) move(n-1) else toast("Нет такой страницы")
+            }
+        }
+        menu.item("Редактировать целиком","Загрузит весь текст в ОЗУ. Для больших файлов может не хватить памяти.") {
+            job(lockEditor=true) { select(folder,name,full=true) }
+        }
+        menu.show()
+    }
+
+    private fun select(folder: File, preferred: String? = null, restore: Boolean = false,full:Boolean = false) {
         val info = runCatching { folder.describe() }.getOrElse { log(it.toString()); "Выберите файл" }
         val name = preferred ?: info.substringBefore('\n').takeUnless { it == "Выберите файл" } ?: "main.js"
         val file = folder.inside(name)
-        val content = if (file.isFile) file.readText() else ""
+        val key = folder.projectKey(filesDir)
+        val saved = if (restore) DraftStore.get(draft,key,name) else null
+        val legacy = restore && saved == null && legacyDraft.isFile && prefs.getString("draftProject",null) == key
+        val page = if (!full && saved == null && !legacy && file.length() >= PAGE_THRESHOLD) file.page(0) else null
+        val (content,revision) = if (page == null) file.snapshot() else page.text to ""
         val deps = if (!restore && (name.endsWith(".py") || folder.resolve("requirements.txt").isFile ||
                 folder.resolve("pyproject.toml").isFile)) {
             runCatching { packages.check(folder,name).summary() }.getOrElse { it.toString() }
         } else ""
-        val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.projectKey(filesDir)
-        val text = if (recover) draft.readText() else content
+        val recover = saved != null || legacy
+        val text = saved?.text ?: if (legacy) legacyDraft.readText() else content
         // Persist on the worker before announcing the new selection to the UI.
         remember(folder,name)
         runOnUiThread {
             closePreview()
             approval = null
             val switched = project != folder || opened.isEmpty()
-            if (switched) { logStart = output.length(); showConsole(consoleShown) }
+            if (switched) { journal.newProject(); showConsole(consoleShown) }
             header.text = if (folder.isInternalProject(filesDir)) "Base  /  ${folder.name}" else "Телефон  /  ${folder.name}"
+            if (page != null) editor.keyListener = null
+            else if (currentPage != null) {
+                editor.keyListener = typing
+                editor.enableTyping()
+            }
+            currentPage = page
+            this.revision = saved?.revision ?: revision
+            pageButton.visibility = if (page == null) View.GONE else View.VISIBLE
+            pageButton.text = "Стр. 1"
             original = content
             opened = name
             project = folder
-            path.setText(if (recover) prefs.getString("draftPath",name) else name)
+            path.setText(saved?.path ?: if (legacy) prefs.getString("draftPath",name) else name)
             val cursor = tabs.select(folder.projectKey(filesDir),name,editor.selectionStart)
-            editor.languageFor(name)
+            editor.languageFor(if (page == null) name else "")
             editor.setText(text)
             editor.setSelection(cursor.coerceIn(0,text.length))
-            if (recover) log("Черновик восстановлен") else draft.delete()
+            if (recover) log("Черновик восстановлен") else DraftStore.put(draft,null)
+            if (!legacy) legacyDraft.delete()
+            if (page != null) log("Большой файл · просмотр частями. Нажмите «Стр.» для перехода или редактирования.")
             if (deps.isNotBlank()) log(deps)
             log("[${folder.name}] $info")
         }
@@ -1344,7 +1422,7 @@ cache info · cache clear"""
         val name = path.text.toString()
         log("$ $line")
         when (line.substringBefore(' ')) {
-            "wgpu" -> job {
+            "wgpu" -> job(lockEditor=true) {
                 select(store.create(arg) { dir ->
                     assets.open("graphics/main.wgsl").use { dir.inside("main.wgsl").replaceFrom(it) }
                     dir.inside("base.json").writeText("""{"gpu":{"vertices":9216,"instances":1}}""")
@@ -1366,8 +1444,8 @@ cache info · cache clear"""
             }.onFailure { toast(it.toString()) }
             "gpu" -> graphics()
             "model" -> graphics(arg)
-            "physics" -> job { physicsProject(arg) }
-            "webgl" -> job {
+            "physics" -> job(lockEditor=true) { physicsProject(arg) }
+            "webgl" -> job(lockEditor=true) {
                 select(store.create(arg) { dir ->
                     installBuiltin(dir,Builtin.catalog.getValue("three"))
                     assets.open("graphics/main.js").use { dir.inside("main.js").replaceFrom(it) }
@@ -1406,7 +1484,7 @@ cache info · cache clear"""
             }
             "history" -> log(history.joinToString("\n"))
             "help" -> log(help)
-            "clear" -> { output.text = ""; logStart = 0 }
+            "clear" -> journal.clear()
             "errors" -> problems()
             "grep" -> if (arg.isBlank()) projectQuery() else {
                 query = arg
@@ -1420,9 +1498,9 @@ cache info · cache clear"""
                 if (dirty()) saveThen { command("start") } else command("start")
             }
             "projects" -> log(store.projects.list().orEmpty().joinToString())
-            "new" -> job { select(store.create(arg) { it.resolve("main.js").createNewFile() }) }
-            "use" -> job { select(store.projects.inside(arg).also { require(it.isDirectory && '/' !in arg) }) }
-            "open" -> job { select(folder, arg) }
+            "new" -> job(lockEditor=true) { select(store.create(arg) { it.resolve("main.js").createNewFile() }) }
+            "use" -> job(lockEditor=true) { select(store.projects.inside(arg).also { require(it.isDirectory && '/' !in arg) }) }
+            "open" -> job(lockEditor=true) { select(folder, arg) }
             "ls" -> job {
                 val dir = if (arg.isBlank()) folder else folder.inside(arg)
                 log(dir.listFiles().orEmpty().joinToString("\n") { it.name + if (it.isDirectory) "/" else "" })
@@ -1473,15 +1551,17 @@ cache info · cache clear"""
             }
             "start" -> {
                 var target = ""
-                job(after = { if (!dirty()) launchEntry(folder,target) }) {
+                job(lockEditor=true,after = { if (!dirty()) launchEntry(folder,target) }) {
                     target = folder.describe().substringBefore('\n')
                     require(folder.inside(target).isFile) { "Точка входа не найдена" }
                     select(folder,target)
                 }
             }
-            "save", "run" -> if (line.startsWith("run ")) {
+            "save", "run" -> if (line == "run" && currentPage != null) {
+                launchEntry(folder,opened)
+            } else if (line.startsWith("run ")) {
                 switch {
-                    job(after = { if (!dirty()) launchEntry(folder,arg) }) {
+                    job(lockEditor=true,after = { if (!dirty()) launchEntry(folder,arg) }) {
                         require(folder.inside(arg).isFile) { "Нет файла $arg" }
                         select(folder,arg)
                     }
@@ -1521,7 +1601,7 @@ cache info · cache clear"""
                     else -> help
                 })
             }
-            "git" -> job {
+            "git" -> job(lockEditor=true) {
                 val parts = arg.split(" ")
                 require(parts.size == 3 && parts[0] == "clone" && URI(parts[1]).scheme == "https")
                 select(store.create(parts[2]) {
@@ -1564,7 +1644,7 @@ cache info · cache clear"""
                 type = "application/zip"
                 putExtra(Intent.EXTRA_TITLE,folder.name + ".zip")
             },4)
-            "unzip" -> job { folder.inside(arg).inputStream().use { select(store.importProject(it)) } }
+            "unzip" -> job(lockEditor=true) { folder.inside(arg).inputStream().use { select(store.importProject(it)) } }
             "export" -> {
                 prefs.edit().putString("export",arg).apply()
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -1582,7 +1662,7 @@ cache info · cache clear"""
         if (result != RESULT_OK) return
         val uri = data?.data ?: return
         val folder = project
-        job {
+        job(lockEditor=true) {
             if (request == 5) {
                 requireNotNull(contentResolver.openInputStream(uri)).use { log(modules.install(it)) }
                 runOnUiThread { moduleMenu() }
@@ -1692,7 +1772,7 @@ cache info · cache clear"""
         shell.hint = if (channel == null) "Ввод для Python" else "Python ↔ Web · stop"
         runButton.text = "■ Стоп"
         log("Python · $name")
-        val session = PythonSession(this,if (folder.isInternalProject(filesDir)) folder.name else folder.path,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
+        val session = PythonSession(this,if (folder.isInternalProject(filesDir)) folder.name else folder.path,name,{ if (channel == null) journal.append(it) else channel.output(it) }) { status ->
             if (channel != null) {
                 channel.close()
                 bridge = null
@@ -1777,13 +1857,10 @@ cache info · cache clear"""
         meter.active(false)
         browser?.onPause()
         gpuView?.active(false)
-        val changed = dirty()
-        if (!changed && opened.isNotEmpty()) draft.delete()
-        if (changed) {
-            val code = editor.text.toString()
-            prefs.edit().putString("draftProject",project.projectKey(filesDir)).putString("draftPath",path.text.toString()).apply()
-            runCatching { draft.replaceFrom(code.byteInputStream()) }.onFailure { log(it.toString()) }
-        }
+        if (opened.isNotEmpty() && dirty()) {
+            val value = Draft(project.projectKey(filesDir),opened,path.text.toString(),revision,editor.text.toString())
+            DraftStore.put(draft,value) { log(it.toString()) }
+        } else if (opened.isNotEmpty() && !busy) DraftStore.put(draft,null)
         super.onPause()
     }
 
@@ -1807,6 +1884,7 @@ cache info · cache clear"""
         python?.stop()
         closePreview()
         meter.close()
+        journal.clear()
         editor.dispose()
         worker.shutdown()
         super.onDestroy()

@@ -61,7 +61,18 @@ assert base_core.crc32("copy.py") == base_core.crc32("main.py")
 print("PYTHON_" + "RUST_OK")
 """)
     put("main.js", b"""const m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
-console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));""")
+import {ResourceManager} from '/__base/resources.js';
+(async()=>{
+  const rm = new ResourceManager();
+  const part = await rm.read('/loop.py',0,6);
+  if (new TextDecoder().decode(part)!=='import') throw Error('range');
+  let n = 0;
+  for await (const chunk of rm.stream('/loop.py')) n+=chunk.length;
+  await rm.preload(['/loop.py']);
+  if ((await rm.load('/loop.py')).byteLength!==n || !rm.stats().hits) throw Error('cache');
+  rm.clear();
+  console.log("JS_" + (m instanceof WebAssembly.Module ? "WASM_OK" : "FAIL"));
+})().catch(console.error);""")
     module = io.BytesIO()
     with zipfile.ZipFile(module, "w") as archive:
         archive.writestr("root/manifest.json", '{"id":"testmod","entry":"index.html","version":"1","apiVersion":1,"capabilities":[]}')

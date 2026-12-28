@@ -51,7 +51,13 @@ fun Activity.gameForm(folder:File, defaultEntry:String, submit:(GameSpec)->Unit)
 }
 
 fun Activity.reviewGame(spec:GameSpec, files:List<GameFile>, submit:(List<GameFile>)->Unit) {
-    val checked = BooleanArray(files.size) { true }
+    val checked = BooleanArray(files.size) { i ->
+        val path = files[i].path.lowercase()
+        val suspect = path.substringAfterLast('/') in setOf("credentials.json","secrets.json","google-services.json","config.local.json") ||
+            path.substringBefore('/') in setOf("test","tests","docs","backups","drafts","wheels") ||
+            path.substringAfterLast('.') in setOf("map","log","tmp","orig","sql")
+        files[i].path == spec.entry || !suspect
+    }
     val rows = files.map { it.path + "  ·  " + sizeText(it.bytes) }.toTypedArray()
     val title = TextView(this).apply {
         setPadding(dp(20),dp(12),dp(20),dp(4))
@@ -60,7 +66,17 @@ fun Activity.reviewGame(spec:GameSpec, files:List<GameFile>, submit:(List<GameFi
     }
     val dialog = AlertDialog.Builder(this).setCustomTitle(title)
         .setMultiChoiceItems(rows,checked,null)
+        .setNeutralButton("Только старт",null)
         .setNegativeButton("Отмена",null).setPositiveButton("Собрать APK",null).show()
+    var minimal = false
+    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+        minimal = !minimal
+        for (i in checked.indices) {
+            checked[i] = !minimal || files[i].path == spec.entry
+            dialog.listView.setItemChecked(i,checked[i])
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text = if (minimal) "Все файлы" else "Только старт"
+    }
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         val selected = files.filterIndexed { i,_ -> checked[i] }
         if (selected.none { it.path == spec.entry }) {

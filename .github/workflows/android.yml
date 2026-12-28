@@ -30,6 +30,7 @@ jobs:
           python3 -B native/test_python.py
           python3 -m pip install -r ci/python-tools.txt
           python3 -B ci/test_packages.py
+          node ci/resources.mjs
       - name: Prepare previous version for upgrade test
         run: |
           GITHUB_RUN_NUMBER=1 gradle assembleDebug

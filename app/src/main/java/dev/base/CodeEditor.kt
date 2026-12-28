@@ -143,12 +143,12 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
         val end = selectionEnd
         if (suspended || !hasFocus() || !isShown || selectionStart != end || end <= 0 || worker.isShutdown) return@Runnable
         var start = end
-        while (start > 0 && (text[start-1].isLetterOrDigit() || text[start-1] in "_$")) start--
-        if (end-start < 2) return@Runnable
+        while (start > 0 && end-start <= 256 && (text[start-1].isLetterOrDigit() || text[start-1] in "_$")) start--
+        if (end-start !in 2..256) return@Runnable
         val prefix = text.substring(start,end)
         val stamp = editId
         val mode = language
-        val code = text.toString()
+        val code = text.substring((start-16384).coerceAtLeast(0),(end+16384).coerceAtMost(text.length))
         worker.execute {
             if (stamp != editId) return@execute
             val items = proposals(code,mode,prefix).take(12)

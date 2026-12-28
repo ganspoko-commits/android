@@ -9,7 +9,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 
-class Home(private val host:Activity) {
+class Home(private val host:Activity,private val specs:()->Unit) {
     private val mint = 0xff81e7c2.toInt()
     private val white = 0xffeef4ff.toInt()
     private val muted = 0xffb0bfd5.toInt()
@@ -36,7 +36,14 @@ class Home(private val host:Activity) {
     }
 
     fun project(name:String, location:String, file:String, edit:()->Unit, run:()->Unit) {
-        content.addView(label("Base   /   2.0",23,white,true))
+        content.addView(LinearLayout(host).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            cell(label("Base   /   2.1",23,white,true))
+            addView(host.control("ТТХ для ИИ",false,specs).apply {
+                setPadding(host.dp(16),0,host.dp(16),0)
+                contentDescription = "Скопировать ТТХ для ИИ"
+            })
+        })
         val card = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             background = host.tile(0xff193337.toInt())

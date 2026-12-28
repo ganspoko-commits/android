@@ -89,10 +89,12 @@ public final class Player extends Activity {
                     String html = "<!doctype html><meta charset=utf-8><script type=module>import " +
                         JSONObject.quote("/" + Uri.encode(entry,"/")) + "</script>";
                     stream = new ByteArrayInputStream(html.getBytes("UTF-8"));
+                } else if (path.equals("__base/resources.js")) {
+                    stream = getAssets().open("resources.js");
                 } else if (path.equals("__base/bridge.js")) {
                     stream = getAssets().open("wasm.js");
                 } else {
-                    stream = getAssets().open("site/" + path);
+                    stream = Slice.open(getAssets().open("site/" + path),uri.getQueryParameter("__base_slice"));
                 }
                 return new WebResourceResponse(mime(path),null,200,"OK",
                     Collections.singletonMap("Content-Security-Policy",policy),stream);

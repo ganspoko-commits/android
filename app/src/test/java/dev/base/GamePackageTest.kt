@@ -26,7 +26,7 @@ class GamePackageTest {
             assertNotNull(zip.getEntry("assets/site/src/main.js"))
             assertNotNull(zip.getEntry("assets/site/src/test.mjs"))
             assertNull(zip.getEntry("assets/site/other.txt"))
-            assertEquals(6,zip.size())
+            assertEquals(7,zip.size())
             val manifest = zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes()
             assertTrue(String(manifest,Charsets.UTF_16LE).contains(game.name))
             assertTrue(String(manifest,Charsets.UTF_16LE).contains(game.id))
