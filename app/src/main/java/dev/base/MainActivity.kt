@@ -18,7 +18,7 @@ import java.net.URI
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val store by lazy { Store(filesDir) }
+    private val store by lazy { Store(filesDir.canonicalFile) }
     private val packages by lazy { Packages(this) }
     private val modules by lazy { Modules(filesDir.resolve("modules")) }
     private val prefs by lazy { getSharedPreferences("session", MODE_PRIVATE) }
@@ -451,7 +451,7 @@ class MainActivity : Activity() {
 
     private fun projectsMenu() {
         val root = project
-        val public = root.parentFile != store.projects
+        val public = !root.isInternalProject(filesDir)
         val menu = Actions(this,"Проекты",if (public) "Рабочая папка · ${root.path}"
             else "Открыт ${root.name} · внутри Base. Для доступа из других приложений сохраните копию на телефон.")
         menu.item("Создать проект","Python, JavaScript, HTML или 3D",::newProject)
@@ -950,7 +950,7 @@ cache info · cache clear"""
             approval = null
             val switched = project != folder || opened.isEmpty()
             if (switched) { logStart = output.length(); showConsole(consoleShown) }
-            header.text = if (folder.parentFile == store.projects) "Base  /  ${folder.name}" else "Телефон  /  ${folder.name}"
+            header.text = if (folder.isInternalProject(filesDir)) "Base  /  ${folder.name}" else "Телефон  /  ${folder.name}"
             original = content
             opened = name
             project = folder
@@ -967,7 +967,7 @@ cache info · cache clear"""
 
     private fun remember(folder: File, name: String) {
         val edit = prefs.edit().putString("project",folder.name).putString("path",name)
-        if (folder.parentFile == store.projects) edit.remove("external")
+        if (folder.isInternalProject(filesDir)) edit.remove("external")
         else edit.putString("external",folder.path).putString("recentFolder",folder.path)
         check(edit.commit()) {
             "Не удалось сохранить выбор проекта"
@@ -1327,7 +1327,7 @@ cache info · cache clear"""
         shell.hint = if (channel == null) "Ввод для Python" else "Python ↔ Web · stop"
         runButton.text = "■ Стоп"
         log("Python · $name")
-        val session = PythonSession(this,if (folder.parentFile == store.projects) folder.name else folder.path,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
+        val session = PythonSession(this,if (folder.isInternalProject(filesDir)) folder.name else folder.path,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
             if (channel != null) {
                 channel.close()
                 bridge = null

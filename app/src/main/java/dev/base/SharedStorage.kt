@@ -16,8 +16,11 @@ fun checkedFolder(path:String): File {
     return folder
 }
 
+// Android may expose the same app directory as /data/user/0/... and /data/data/...
+fun File.isInternalProject(files: File) = canonicalFile.parentFile == files.resolve("projects").canonicalFile
+
 fun File.projectKey(files: File): String {
-    if (canonicalFile.parentFile == files.resolve("projects").canonicalFile) return name
+    if (isInternalProject(files)) return name
     val digest = MessageDigest.getInstance("SHA-256").digest(canonicalPath.toByteArray())
     return "@external-" + digest.joinToString("") { "%02x".format(it) }
 }
