@@ -557,7 +557,7 @@ class MainActivity : Activity() {
     private fun newProject() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
         val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
-        val options = listOf("Python · main.py", "JavaScript · main.js", "Веб-страница · index.html", "3D · Three.js", "Нативная графика · WGSL")
+        val options = listOf("Python · main.py", "JavaScript · main.js", "Веб-страница · index.html", "3D · Three.js", "Нативная графика · WGSL", "Физика 2D · Rapier", "Физика 3D · Rapier + Three.js")
         val type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
         }
@@ -567,7 +567,9 @@ class MainActivity : Activity() {
             .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
                 val name = field.text.toString().trim()
                 val entry = options[type.selectedItemPosition].substringAfter(" · ")
-                if (type.selectedItemPosition == options.lastIndex) command("wgpu $name")
+                if (type.selectedItemPosition == 5) command("physics 2d $name")
+                else if (type.selectedItemPosition == 6) command("physics 3d $name")
+                else if (type.selectedItemPosition == 4) command("wgpu $name")
                 else if (type.selectedItemPosition == 3) command("webgl $name")
                 else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
             }.show()
@@ -641,7 +643,7 @@ class MainActivity : Activity() {
             job(after = { proceed() }) {
                 require(online || missing.none { it.remote }) { "Для CDN требуется разрешение на загрузку" }
                 missing.forEach { lib ->
-                    lib.install(folder,online) { installThree(folder) }
+                    lib.install(folder,online) { installBuiltin(folder,it) }
                     log("✓ ${lib.label}")
                 }
                 if (wheels.isNotEmpty()) log(packages.manage(folder,"sync",online=online))
@@ -683,7 +685,9 @@ class MainActivity : Activity() {
 grep TEXT · errors · restart
 deps sync · deps sync --offline · deps list · deps check
 wgpu NAME · backend auto|vulkan|gles
-gpu · model PATH · webgl NAME · js install three · history
+gpu · model PATH · webgl NAME · history
+physics 2d NAME · physics 3d NAME
+js list · js install three | rapier2d | rapier3d
 projects · new NAME · use NAME · ls [DIR]
 open PATH · save · run · stop · trust reset
 git clone HTTPS_URL NAME
@@ -768,21 +772,77 @@ cache info · cache clear"""
     }
 
     private fun components() {
-        val menu = Actions(this,"Компоненты",project.name)
-        menu.item("Проверить зависимости","Предложить установку недостающих пакетов") { command("deps sync") }
-        menu.item("Установленные пакеты","Показать в терминале") { showConsole(true); command("deps list") }
-        menu.item("Установить Python-пакет","PyPI или файл .whl в проекте") {
-            promptName("Имя, имя==версия или путь к .whl","") {
-                if (it.isNotBlank()) { showConsole(true); command("pkg install " + it) }
+        val folder = project
+        val status = mutableMapOf<String,String>()
+        job(after = {
+            val menu = Actions(this,"Компоненты",folder.name + " · выберите библиотеку для установки или копирования импорта")
+            menu.section("Внутри APK · без интернета")
+            for (item in Builtin.catalog.values) {
+                val state = status.getValue(item.id)
+                menu.item(item.title + "   " + item.version,state + "\n" + item.path) {
+                    componentDetails(item,state)
+                }
+            }
+            menu.section("Зависимости проекта")
+            menu.item("Проверить и установить","По base.json и спискам Python") { command("deps sync") }
+            menu.item("Синхронизация офлайн","Файлы проекта, APK и локальный кеш") { command("deps sync --offline") }
+            menu.item("Установленные пакеты","Показать версии в терминале") { showConsole(true); command("deps list") }
+            menu.item("Установить Python-пакет","PyPI или файл .whl в проекте") {
+                promptName("Имя, имя==версия или путь к .whl","") {
+                    if (it.isNotBlank()) { showConsole(true); command("pkg install " + it) }
+                }
+            }
+            menu.item("Модули","Версии и установка из ZIP",::moduleMenu)
+            menu.show()
+        }) {
+            for (item in Builtin.catalog.values) status[item.id] =
+                runCatching { item.status(folder) }.getOrDefault("Путь недоступен")
+        }
+    }
+
+    private fun componentDetails(item:Builtin, state:String) {
+        val code = item.snippet(opened)
+        val menu = Actions(this,item.title + " " + item.version,state + " · " + project.name +
+            "\n" + item.path + "/" + item.entry)
+        if (state == "Доступно офлайн") {
+            menu.item("Установить в проект","Скопировать библиотеку и лицензию из APK") {
+                val folder = project
+                job(after = { componentDetails(item,"Установлено") }) { installBuiltin(folder,item) }
             }
         }
-        menu.item("Three.js","Установить библиотеку для 3D") { command("js install three") }
-        menu.item("Модули","Версии и установка из ZIP",::moduleMenu)
+        menu.item("Скопировать для " + opened,code) {
+            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(
+                android.content.ClipData.newPlainText(item.title,code))
+            toast("Код импорта скопирован")
+        }
+        if (item.id != "three") {
+            menu.item("Новая сцена","Отдельный проект с гравитацией и столкновениями") {
+                promptName("Название проекта",item.id) { command("physics " + item.id.takeLast(2) + " " + it) }
+            }
+        }
+        menu.item("Все компоненты","К списку библиотек",::components)
         menu.show()
     }
 
+    private fun physicsProject(arg:String) {
+        val dimension = arg.substringBefore(' ')
+        val name = arg.substringAfter(' ',"").trim()
+        require(dimension in listOf("2d","3d") && name.isNotEmpty()) { "physics 2d NAME или physics 3d NAME" }
+        select(store.create(name) { dir ->
+            val libraries = org.json.JSONObject()
+            val ids = if (dimension == "2d") listOf("rapier2d") else listOf("rapier3d","three")
+            for (id in ids) {
+                val component = Builtin.catalog.getValue(id)
+                installBuiltin(dir,component)
+                libraries.put(id,org.json.JSONObject().put("version",component.version))
+            }
+            dir.inside("base.json").writeText(org.json.JSONObject().put("libraries",libraries).toString(2))
+            assets.open("graphics/physics-" + dimension + ".js").use { dir.inside("main.js").replaceFrom(it) }
+        },"main.js")
+    }
+
     private fun settings() {
-        val menu = Actions(this,"Настройки","Base 1.3")
+        val menu = Actions(this,"Настройки","Base 1.5")
         menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
         menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
         menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
@@ -1124,7 +1184,7 @@ cache info · cache clear"""
         if (line == "fullscreen") { expandPreview(); return }
         if (line == "restart" && python != null) python?.stop()
         if (busy) { log("Дождитесь завершения операции"); return }
-        if (!accepted && line.substringBefore(' ') in setOf("new","wgpu","webgl","open","use","git","unzip","zip","start")) {
+        if (!accepted && line.substringBefore(' ') in setOf("new","physics","wgpu","webgl","open","use","git","unzip","zip","start")) {
             switch { command(line,true) }
             return
         }
@@ -1155,9 +1215,10 @@ cache info · cache clear"""
             }.onFailure { toast(it.toString()) }
             "gpu" -> graphics()
             "model" -> graphics(arg)
+            "physics" -> job { physicsProject(arg) }
             "webgl" -> job {
                 select(store.create(arg) { dir ->
-                    installThree(dir)
+                    installBuiltin(dir,Builtin.catalog.getValue("three"))
                     assets.open("graphics/main.js").use { dir.inside("main.js").replaceFrom(it) }
                 })
             }
@@ -1169,7 +1230,9 @@ cache info · cache clear"""
                         val plan = Dependencies(folder)
                         val report = plan.report()
                         log("JS / WASM · base.json\n" + report.ifEmpty { "Нет объявленных библиотек" })
-                        if (folder.inside("lib/three/three.js").isFile) log("lib/three/three.js")
+                        Builtin.catalog.values.filter { folder.inside(it.path).exists() }.forEach {
+                            log(it.library.label + " · " + it.status(folder))
+                        }
                         plan.python?.let { log("Python ↔ Web · $it") }
                         log(if (arg == "list") packages.manage(folder,"list")
                             else packages.check(folder,plan.python ?: name).summary().ifEmpty { "Python · OK" })
@@ -1177,11 +1240,18 @@ cache info · cache clear"""
                 }
                 else -> log(help)
             }
-            "js" -> job {
-                require(arg == "install three") { "js install three" }
-                installThree(folder)
-                runOnUiThread { showConsole(true) }
-                log("Three.js r180 · import * as THREE from './lib/three/three.js'")
+            "js" -> {
+                showConsole(true)
+                job {
+                    if (arg == "list") Builtin.catalog.values.forEach {
+                        log(it.library.label + " · " + it.status(folder))
+                    } else {
+                        val item = Builtin.catalog[arg.substringAfter("install ","")]
+                        require(arg.startsWith("install ") && item != null) { "js list · js install three | rapier2d | rapier3d" }
+                        installBuiltin(folder,item)
+                        log("✓ " + item.library.label + "\n" + item.snippet(name))
+                    }
+                }
             }
             "history" -> log(history.joinToString("\n"))
             "help" -> log(help)

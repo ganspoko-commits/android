@@ -322,6 +322,13 @@ public class DeviceTest extends Instrumentation {
         tap("Пуск");
         waitText("JS_WASM_OK");
         runOnMainSync(activity::onBackPressed);
+        command("js install rapier2d");
+        waitText("✓ rapier2d@0.19.3");
+        command("js install rapier3d");
+        waitText("✓ rapier3d@0.19.3");
+        command("run physics.js");
+        waitText("RAPIER_CONTACT_OK");
+        runOnMainSync(activity::onBackPressed);
         command("grep time.sleep");
         clickResult("loop.py:4");
         waitText("time.sleep(0.1)");

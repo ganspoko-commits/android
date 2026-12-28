@@ -87,6 +87,8 @@ console.log('MODULE_OPEN_' + n);""")
                 whl.writestr(name + "-1.0.dist-info/METADATA", f"Name: {name}\nVersion: 1.0\n{deps}")
             archive.writestr(f"demo/wheels/{name}-1.0-py3-none-any.whl", pkg.getvalue())
     put("demo.zip", zip_data.getvalue())
+    with open("ci/physics.js", "rb") as physics:
+        put("physics.js", physics.read())
     from pathlib import Path
     example = io.BytesIO()
     with zipfile.ZipFile(example, "w") as archive:

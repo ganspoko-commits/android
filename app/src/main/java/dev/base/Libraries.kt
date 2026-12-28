@@ -12,16 +12,18 @@ import javax.net.ssl.HttpsURLConnection
 /** Each version has its own import path. Never overwrite user libraries. */
 data class Library(val name: String, val version: String, val source: String,
                    val entry: String, val sha: String) {
-    val bundled = name == "three" && source.isEmpty()
+    val component = Builtin.catalog[name]?.takeIf { source.isEmpty() }
+    val bundled = component != null
     val remote = source.startsWith("https://")
-    val path = if (bundled) "lib/three" else "lib/$name/$version"
+    val path = component?.path ?: "lib/$name/$version"
     val label = "$name@$version · $path/$entry"
 
     init {
         val token = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*")
         require(token.matches(name) && token.matches(version)) { "Проверьте имя и версию $name" }
         require(entry.substringAfterLast('.') in listOf("js","mjs","wasm")) { "Неизвестный формат $entry" }
-        if (bundled) require(version == "0.180.0" && entry == "three.js") { "Встроен Three.js 0.180.0" }
+        if (component != null) require(version == component.version && entry == component.entry &&
+            (sha.isEmpty() || sha == component.hash)) { "Встроен " + component.title + " " + component.version }
         else require(source.isNotBlank())
         if (remote) {
             val uri = URI(source)
@@ -38,12 +40,14 @@ data class Library(val name: String, val version: String, val source: String,
         require(file.isFile && (bundled || dest.inside(".base-source").let {
             it.isFile && it.readText() == "$source\n$sha\n$entry"
         })) { "Путь занят или изменилось описание $label. Выберите другую версию." }
+        if (component != null && (name != "three" || sha.isNotEmpty()))
+            require(component.status(root) == "Установлено") { "Изменён компонент $label. Файлы сохранены." }
         return true
     }
 
-    fun install(root: File, online: Boolean, three: () -> Unit) {
+    fun install(root: File, online: Boolean, installBuiltin: (Builtin) -> Unit) {
         if (installed(root)) return
-        if (bundled) return three()
+        if (component != null) return installBuiltin(component)
         require(!remote || online) { "Офлайн · отсутствует $label" }
         val dest = root.inside(path)
         val parent = dest.parentFile!!
@@ -88,7 +92,7 @@ class Dependencies(private val root: File) {
         libs.keys().asSequence().sorted().map { name ->
             val spec = libs.getJSONObject(name)
             Library(name,spec.getString("version"),spec.optString("source"),
-                spec.optString("entry",if (name == "three") "three.js" else "index.js"),
+                spec.optString("entry",Builtin.catalog[name]?.entry ?: "index.js"),
                 spec.optString("sha256").lowercase())
         }.toList()
     }

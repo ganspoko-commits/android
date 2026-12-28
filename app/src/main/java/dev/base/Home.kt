@@ -36,7 +36,7 @@ class Home(private val host:Activity) {
     }
 
     fun project(name:String, location:String, file:String, edit:()->Unit, run:()->Unit) {
-        content.addView(label("Base   /   1.3",23,white,true))
+        content.addView(label("Base   /   1.5",23,white,true))
         val card = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             background = host.tile(0xff193337.toInt())
