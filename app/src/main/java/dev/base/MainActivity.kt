@@ -777,7 +777,7 @@ cache info · cache clear"""
         home.grid(
             link("Собрать APK","Самостоятельное приложение",::exportApk),
             link("Сохранить ZIP","Код и ресурсы") { command("zip") },
-            link("Правки JSON","Вставить и проверить") { updateInput() },
+            link("Правки JSON","Буфер или файл JSON") { updateInput() },
             link("История","Откат обновления") { updatePreview(null) },
             link("Файлы","Дерево проекта") { projectTree(project,::openAsset,::browse,::projectQuery) },
             link("Ресурсы","Модели, звук, текстуры") {
@@ -1012,7 +1012,7 @@ cache info · cache clear"""
     }
 
     private fun settings() {
-        val menu = Actions(this,"Настройки","Base 2.1")
+        val menu = Actions(this,"Настройки","Base 2.2")
         menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
         menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
         menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
@@ -1036,22 +1036,30 @@ cache info · cache clear"""
         }
     }
 
-    private fun updateInput(initial:String = "") {
-        blockInput("Правки · " + project.name,
-            """{"file":"main.js","edits":[{"old":"x = 1","new":"x = 2"}]}""",
-            initial,"Проверить") { updatePreview(it) }
+    private fun pickUpdate() {
+        prefs.edit().putString("patchRoot",project.projectKey(filesDir)).apply()
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // Providers often advertise .json as text/plain or application/octet-stream.
+            type = "*/*"
+        },8)
     }
 
-    private fun updatePreview(raw:String?):Unit = afterSaving {
+    private fun updateInput(initial:String = "") {
+        jsonInput(project.name,initial,::pickUpdate,{ updatePreview(null,it) },{ updatePreview(it) })
+    }
+
+    private fun updatePreview(raw:String?,uri:Uri? = null):Unit = afterSaving {
         closePreview()
         val folder = project
         val current = opened
         val engine = Updates(folder,filesDir.resolve("updates").inside(folder.projectKey(filesDir)))
         var title = folder.name
+        lateinit var pages:DiffPages
         var result:Result<Update>? = null
         job(after = {
             result!!.fold({ plan ->
-                review(plan,title,{ updateInput(raw.orEmpty()) }) {
+                review(plan,pages,title,{ updateInput(raw.orEmpty()) }) {
                     if (dirty() || project != folder || opened != current || busy) {
                         toast("Повторите просмотр после изменений")
                     } else {
@@ -1064,14 +1072,23 @@ cache info · cache clear"""
                     }
                 }
             },{ e ->
-                val message = AlertDialog.Builder(this).setTitle(if (raw == null) "История" else "Проверка JSON")
+                val message = AlertDialog.Builder(this).setTitle(if (raw == null && uri == null) "История" else "Проверка JSON")
                     .setMessage(e.message ?: e.toString()).setNegativeButton("Закрыть",null)
+                if (uri != null) message.setPositiveButton("Другой файл") { _,_ -> pickUpdate() }
                 if (raw != null) message.setPositiveButton("Исправить") { _,_ -> updateInput(raw) }
                 message.show()
             })
         }) {
             result = runCatching {
-                val plan = if (raw == null) engine.undo() else engine.preview(raw)
+                val plan = when {
+                    uri != null -> {
+                        val input = requireNotNull(contentResolver.openInputStream(uri)) { "Не удалось открыть JSON" }
+                        java.io.InputStreamReader(input,Charsets.UTF_8.newDecoder()).use { engine.preview(it) }
+                    }
+                    raw != null -> engine.preview(raw)
+                    else -> engine.undo()
+                }
+                pages = DiffPages(plan)
                 if (plan.undo != null) {
                     val date = java.text.DateFormat.getDateTimeInstance(3,3)
                     title = "Откат · " + date.format(java.util.Date(plan.undo.nameWithoutExtension.toLong())) +
@@ -1658,6 +1675,16 @@ cache info · cache clear"""
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request,result,data)
+        if (request == 8) {
+            val selected = data?.data
+            if (result != RESULT_OK || selected == null) return
+            if (prefs.getString("patchRoot",null) != project.projectKey(filesDir)) {
+                toast("Проект сменился. Выберите JSON повторно.")
+                return
+            }
+            updatePreview(null,selected)
+            return
+        }
         if (request == 7) return saveApk(if (result == RESULT_OK) data?.data else null)
         if (result != RESULT_OK) return
         val uri = data?.data ?: return

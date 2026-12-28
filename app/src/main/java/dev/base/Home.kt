@@ -38,7 +38,7 @@ class Home(private val host:Activity,private val specs:()->Unit) {
     fun project(name:String, location:String, file:String, edit:()->Unit, run:()->Unit) {
         content.addView(LinearLayout(host).apply {
             gravity = Gravity.CENTER_VERTICAL
-            cell(label("Base   /   2.1",23,white,true))
+            cell(label("Base   /   2.2",23,white,true))
             addView(host.control("ТТХ для ИИ",false,specs).apply {
                 setPadding(host.dp(16),0,host.dp(16),0)
                 contentDescription = "Скопировать ТТХ для ИИ"
@@ -106,37 +106,48 @@ fun Activity.blockInput(title:String, hint:String, initial:String, button:String
     }
 }
 
-fun Activity.review(plan:Update, project:String, back:()->Unit, apply:()->Unit) {
-    val diff = SpannableStringBuilder()
-    fun line(value:String,color:Int) {
-        val start = diff.length
-        diff.append(value).append('\n')
-        diff.setSpan(ForegroundColorSpan(color),start,diff.length,33)
-    }
-    plan.changes.forEach { c ->
-        val kind = when { c.before == null -> "Создать"; c.after == null -> "Удалить"; else -> "Изменить" }
-        line(kind + " · " + c.path,0xffffd087.toInt())
-        var cursor = 0
-        var number = 1
-        for (block in c.blocks) {
-            while (cursor < block.offset) if (c.before!![cursor++] == '\n') number++
-            line("Строка $number",0xff9fbcdf.toInt())
-            if (block.old.isNotEmpty()) line("− " + block.old.replace("\n","\n− "),0xffffa7a7.toInt())
-            if (block.replacement.isNotEmpty()) line("+ " + block.replacement.replace("\n","\n+ "),0xff81e7c2.toInt())
-        }
-        diff.append('\n')
-    }
+fun Activity.review(plan:Update, pages:DiffPages, project:String, back:()->Unit, apply:()->Unit) {
     val view = TextView(this).apply {
         typeface = Typeface.MONOSPACE
         setBackgroundColor(0xff111c2c.toInt())
         setPadding(dp(14),dp(12),dp(14),dp(12))
-        text = diff
         setTextIsSelectable(true)
     }
+    val scroll = ScrollView(this).apply { addView(view) }
+    val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    var index = 0
+    val position = TextView(this).apply { gravity = Gravity.CENTER }
+    fun display(n:Int) {
+        index = n.coerceIn(0,pages.pages.lastIndex)
+        position.text = (index+1).toString() + " / " + pages.pages.size
+        val diff = SpannableStringBuilder()
+        for (part in pages.pages[index]) {
+            val offset = diff.length
+            diff.append(part.sign).append(part.value,part.start,part.end).append('\n')
+            diff.setSpan(ForegroundColorSpan(part.color),offset,diff.length,33)
+        }
+        view.text = diff
+        scroll.scrollTo(0,0)
+    }
+    if (pages.pages.size > 1) {
+        body.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            cell(control("‹ Назад") { display(index-1) })
+            cell(position)
+            cell(control("Далее ›") { display(index+1) })
+        })
+        position.setOnClickListener {
+            promptName("Страница просмотра",(index+1).toString()) { value ->
+                value.toIntOrNull()?.takeIf { it in 1..pages.pages.size }?.let { display(it-1) }
+            }
+        }
+    }
+    body.addView(scroll,LinearLayout.LayoutParams(-1,-2,1f))
+    display(0)
     val builder = AlertDialog.Builder(this).setTitle(project + " · файлов " + plan.changes.size)
-        .setView(ScrollView(this).apply { addView(view) })
+        .setView(body)
         .setNegativeButton("Отмена",null)
         .setPositiveButton(if (plan.undo == null) "Применить" else "Откатить") { _,_ -> apply() }
-    if (plan.undo == null) builder.setNeutralButton("Изменить") { _,_ -> back() }
+    if (plan.undo == null) builder.setNeutralButton("К вводу") { _,_ -> back() }
     builder.show()
 }

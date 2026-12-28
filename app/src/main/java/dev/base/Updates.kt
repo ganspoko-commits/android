@@ -2,7 +2,8 @@ package dev.base
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
+import java.io.Reader
+import com.google.gson.stream.JsonWriter
 import java.io.File
 import java.nio.file.Files
 import java.util.Locale
@@ -19,7 +20,13 @@ class Updates(private val root:File, private val history:File) {
 
     private fun JSONObject.string(key:String) = (get(key) as? String
         ?: error("Нужна строка $key")).also {
-        it.encodeToByteArray(throwOnInvalidSequence=true)
+        var i = 0
+        while (i < it.length) {
+            val c = it[i++]
+            if (c.isSurrogate()) require(c.isHighSurrogate() && i < it.length && it[i++].isLowSurrogate()) {
+                "Некорректный Unicode"
+            }
+        }
         require('\u0000' !in it) {
             "Недопустимый текст"
         }
@@ -38,31 +45,27 @@ class Updates(private val root:File, private val history:File) {
         val file = target(name)
         if (!file.exists()) return null
         require(file.isFile) { "$name — не файл" }
-        return file.readBytes().decodeToString(throwOnInvalidSequence=true).also {
+        return java.io.InputStreamReader(file.inputStream(),Charsets.UTF_8.newDecoder()).use { it.readText() }.also {
             require('\u0000' !in it) { "$name содержит двоичные данные" }
         }
     }
 
-    fun preview(raw:String):Update {
-        val input = JSONTokener(raw.trim().removePrefix("\ufeff"))
-        val obj = input.nextValue() as? JSONObject ?: error("Нужен объект JSON")
-        require(input.nextClean() == '\u0000') { "Лишний текст после JSON" }
-        if (obj.has("undo")) {
-            obj.fields("file","undo")
-            val plan = undo()
-            require(obj.get("undo") == true && plan.changes.singleOrNull()?.path == obj.string("file")) {
-                "Укажите файл последней одиночной правки или откройте историю"
-            }
-            return plan
-        }
-        val files = if (obj.has("files")) {
-            obj.fields("files")
-            obj.getJSONArray("files")
-        } else JSONArray().put(obj)
-        require(files.length() > 0) { "Список files пуст" }
+    fun preview(raw:String):Update = preview(raw.reader())
+
+    fun preview(reader:Reader):Update {
+        val changes = mutableListOf<Change>()
         val seen = mutableSetOf<String>()
-        return Update((0 until files.length()).map { i ->
-            val spec = files.getJSONObject(i)
+        var rollback:Update? = null
+        readPatches(reader) { spec ->
+            if (spec.has("undo")) {
+                spec.fields("file","undo")
+                val plan = undo()
+                require(spec.get("undo") == true && plan.changes.singleOrNull()?.path == spec.string("file")) {
+                    "Укажите файл последней одиночной правки или откройте историю"
+                }
+                rollback = plan
+                return@readPatches
+            }
             val path = spec.string("file")
             require(seen.add(path.lowercase(Locale.ROOT))) { "Повтор файла · $path" }
             val before = read(path)
@@ -86,7 +89,7 @@ class Updates(private val root:File, private val history:File) {
                 }.sortedBy { it.offset }
             }
             val source = before.orEmpty()
-            val after = buildString {
+            val after = if (before == null) blocks.single().replacement else buildString {
                 var cursor = 0
                 for (b in blocks) {
                     require(cursor <= b.offset) { "$path · блоки пересекаются" }
@@ -97,8 +100,9 @@ class Updates(private val root:File, private val history:File) {
                 append(source,cursor,source.length)
             }
             require(before != after) { "$path · нет изменений" }
-            Change(path,before,after,blocks)
-        })
+            changes.add(Change(path,before,after,blocks))
+        }
+        return rollback ?: Update(changes)
     }
 
     fun records() = history.listFiles().orEmpty().filter {
@@ -119,16 +123,38 @@ class Updates(private val root:File, private val history:File) {
             val name = item.string("file")
             val current = item.string("after")
             val restored = if (item.has("before")) item.string("before") else null
-            val blocks = item.getJSONArray("blocks")
+            val ranges = item.has("ranges")
+            val blocks = item.getJSONArray(if (ranges) "ranges" else "blocks")
             Change(name,current,restored,(0 until blocks.length()).map {
                 val b = blocks.getJSONArray(it)
-                Block(b.getInt(0),b.getString(1),b.getString(2))
+                val pos = b.getInt(0)
+                if (ranges) {
+                    val original = b.getInt(2)
+                    Block(pos,current.substring(pos,pos+b.getInt(1)),
+                        restored.orEmpty().substring(original,original+b.getInt(3)))
+                } else Block(pos,b.getString(1),b.getString(2))
             })
         },record)
     }
 
+    private fun matches(path:String,value:String?):Boolean {
+        val file = target(path)
+        if (value == null) return !file.exists()
+        if (!file.isFile) return false
+        java.io.InputStreamReader(file.inputStream(),Charsets.UTF_8.newDecoder()).use { reader ->
+            val buffer = CharArray(16384)
+            var cursor = 0
+            while (true) {
+                val n = reader.read(buffer)
+                if (n < 0) return cursor == value.length
+                if (n > value.length-cursor) return false
+                for (i in 0 until n) if (value[cursor++] != buffer[i]) return false
+            }
+        }
+    }
+
     private fun checkSource(c:Change) {
-        require(read(c.path) == c.before) { c.path + " изменён. Обновление остановлено" }
+        require(matches(c.path,c.before)) { c.path + " изменён. Обновление остановлено" }
     }
 
     private fun write(path:String, value:String?) {
@@ -147,15 +173,19 @@ class Updates(private val root:File, private val history:File) {
             backup.atomicWrite({ out ->
                 GZIPOutputStream(out).bufferedWriter().use { writer ->
                     for (c in plan.changes) {
-                        val blocks = JSONArray()
+                        // Stream the snapshot into gzip. Avoid a second escaped string for the file.
+                        val json = JsonWriter(writer)
+                        json.beginObject().name("file").value(c.path)
+                        if (c.before != null) json.name("before").value(c.before)
+                        json.name("after").value(c.after)
+                        json.name("ranges").beginArray()
                         var delta = 0
                         for (b in c.blocks) {
-                            blocks.put(JSONArray().put(b.offset+delta).put(b.replacement).put(b.old))
+                            json.beginArray().value((b.offset+delta).toLong()).value(b.replacement.length.toLong())
+                                .value(b.offset.toLong()).value(b.old.length.toLong()).endArray()
                             delta += b.replacement.length-b.old.length
                         }
-                        val record = JSONObject().put("file",c.path).put("before",c.before)
-                            .put("after",c.after).put("blocks",blocks)
-                        writer.write(record.toString())
+                        json.endArray().endObject()
                         writer.newLine()
                     }
                 }
@@ -171,7 +201,7 @@ class Updates(private val root:File, private val history:File) {
             plan.undo?.let { Files.delete(it.toPath()) }
         } catch (e:Exception) {
             for (c in done.asReversed()) runCatching {
-                check(read(c.path) == c.after)
+                check(matches(c.path,c.after))
                 write(c.path,c.before)
             }.onFailure { e.addSuppressed(it) }
             if (e.suppressed.isNotEmpty()) error("Часть файлов не восстановлена. Копия сохранена · " + e.message)

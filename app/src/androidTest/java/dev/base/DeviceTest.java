@@ -259,6 +259,39 @@ public class DeviceTest extends Instrumentation {
             waitText("✓ main.js");
             runOnMainSync(() -> activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(root.getWindowToken(),0));
+            String payload = new String(new char[50000]).replace('\0','Ж') + "END";
+            String packet = new org.json.JSONObject().put("file","pasted.txt").put("create",payload).toString();
+            runOnMainSync(() -> activity.getSystemService(android.content.ClipboardManager.class)
+                .setPrimaryClip(android.content.ClipData.newPlainText("JSON",packet)));
+            tap("Правки JSON");
+            confirm("Вставить");
+            confirm("Проверить");
+            confirm("Далее");
+            confirm("Применить");
+            File pasted = new File(files,"projects/typing/pasted.txt");
+            waitUntil("full clipboard patch", pasted::isFile);
+            if (!payload.equals(new String(java.nio.file.Files.readAllBytes(pasted.toPath()),"UTF-8")))
+                throw new AssertionError("Truncated paste");
+            waitText("[typing]");
+            File packetFile = new File(files,"packet.json");
+            String whole = new String(new char[600000]).replace('\0','Ф') + "LAST";
+            java.nio.file.Files.write(packetFile.toPath(),new org.json.JSONObject().put("file","from-file.txt")
+                .put("create",whole).toString().getBytes("UTF-8"));
+            android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
+            filter.addCategory(Intent.CATEGORY_OPENABLE);
+            filter.addDataType("*/*");
+            ActivityMonitor picker = addMonitor(filter, new ActivityResult(Activity.RESULT_OK,
+                new Intent().setData(android.net.Uri.fromFile(packetFile))),true);
+            try {
+                tap("Правки JSON");
+                confirm("Из файла");
+                confirm("Применить");
+                File imported = new File(files,"projects/typing/from-file.txt");
+                waitUntil("full file patch", imported::isFile);
+                if (!whole.equals(new String(java.nio.file.Files.readAllBytes(imported.toPath()),"UTF-8")))
+                    throw new AssertionError("Truncated file");
+                waitText("[typing]");
+            } finally { removeMonitor(picker); }
             command("folder Documents/BaseCI");
             confirm("Открыть");
             waitText("[BaseCI]");
