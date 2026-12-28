@@ -627,6 +627,15 @@ cache info · cache clear"""
         val fileRow = LinearLayout(this)
         fileRow.addView(path,LinearLayout.LayoutParams(0,-2,1f))
         fileRow.addView(Button(this).apply {
+            text = "Вставить"
+            isAllCaps = false
+            contentDescription = "Paste code"
+            setOnClickListener {
+                closePreview()
+                editor.pasteClipboard(singleLine=false)
+            }
+        })
+        fileRow.addView(Button(this).apply {
             text = "Поиск"
             isAllCaps = false
             setOnClickListener { search() }
@@ -658,7 +667,7 @@ cache info · cache clear"""
         column.addView(strip,LinearLayout.LayoutParams(-1,-2))
         pane = FrameLayout(this)
         column.addView(pane, LinearLayout.LayoutParams(-1, 0, 3f))
-        editor = CodeEditor(this)
+        editor = CodeEditor(this).apply { enableTyping() }
         pane.addView(editor)
         strip.addView(completionStrip(editor,tabs),FrameLayout.LayoutParams(-1,-2))
         editor.setOnFocusChangeListener { _, focused -> if (!focused) editor.hideSuggestions() }
@@ -666,17 +675,22 @@ cache info · cache clear"""
         val scroll = ScrollView(this)
         console = scroll
         output = TextView(this).apply {
+            contentDescription = "Output"
             typeface = Typeface.MONOSPACE
             setTextColor(0xff81e7c2.toInt())
             setTextIsSelectable(true)
-            addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> scroll.post { scroll.fullScroll(View.FOCUS_DOWN) } }
+            // fullScroll() can transfer keyboard focus from either EditText into the log.
+            addOnLayoutChangeListener { _,_,_,_,bottom,_,_,_,oldBottom ->
+                if (bottom != oldBottom) scroll.post { scroll.scrollTo(0, bottom) }
+            }
         }
         scroll.addView(output)
         column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.4f))
         shell = field("$ Команда · help").apply {
-            imeOptions = EditorInfo.IME_ACTION_SEND
             contentDescription = "Terminal"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            enableTyping()
         }
         fun submit() {
             val raw = shell.text.toString()
@@ -692,9 +706,18 @@ cache info · cache clear"""
             if (line != "history" && history.lastOrNull() != line) history.add(line)
             command(line)
         }
-        shell.setOnEditorActionListener { _, _, event ->
-            if (event == null || event.action == KeyEvent.ACTION_DOWN) submit()
-            true
+        shell.setOnEditorActionListener { _, action, event ->
+            when {
+                event == null && (action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_DONE) -> {
+                    submit()
+                    true
+                }
+                event?.keyCode == KeyEvent.KEYCODE_ENTER || event?.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) submit()
+                    true
+                }
+                else -> false
+            }
         }
         terminal = LinearLayout(this)
         terminal.addView(shell,LinearLayout.LayoutParams(0,-2,1f))
@@ -717,6 +740,7 @@ cache info · cache clear"""
                 setOnClickListener { click() }
             })
         }
+        shortcut("Вст.") { shell.pasteClipboard(singleLine=true) }
         shortcut("↑") { choices(history.asReversed().distinct()) }
         shortcut("⇥") {
             val prefix = shell.text.toString()
@@ -730,9 +754,27 @@ cache info · cache clear"""
         }
         terminal.addView(Button(this).apply {
             text = "↵"
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(24,0,24,0)
             setOnClickListener { submit() }
         })
         column.addView(terminal)
+        // Leave the active input visible when adjustResize makes a landscape window short.
+        column.viewTreeObserver.addOnGlobalLayoutListener {
+            if (!fullScreen) {
+                val dp = (column.height-column.paddingTop-column.paddingBottom)/resources.displayMetrics.density
+                val keyboard = if (android.os.Build.VERSION.SDK_INT >= 30)
+                    column.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+                else resources.displayMetrics.heightPixels - column.height > 100 * resources.displayMetrics.density
+                val compact = dp < 390 && keyboard
+                title.visibility = if (compact) View.GONE else View.VISIBLE
+                studio.visibility = title.visibility
+                bar.visibility = if (compact && dp < 270) View.GONE else View.VISIBLE
+                strip.visibility = if (compact && dp < 210) View.GONE else View.VISIBLE
+                fileRow.visibility = if (compact && dp < 160 && !path.hasFocus()) View.GONE else View.VISIBLE
+            }
+        }
         store.projects.resolve("local").mkdirs()
         project = store.projects.inside(prefs.getString("project","local")!!)
         if (!project.isDirectory) project = store.projects.resolve("local")

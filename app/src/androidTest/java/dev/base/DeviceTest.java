@@ -109,6 +109,10 @@ public class DeviceTest extends Instrumentation {
             return false;
         });
         Thread.sleep(350);
+        touch(rect);
+    }
+
+    private void touch(android.graphics.Rect rect) {
         long now = android.os.SystemClock.uptimeMillis();
         for (int action : new int[]{0,1}) {
             android.view.MotionEvent event = android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),
@@ -118,6 +122,61 @@ public class DeviceTest extends Instrumentation {
             event.recycle();
         }
         waitForIdleSync();
+    }
+
+    private void inputTest(String name, String pasteButton, String clipboard, String expected) throws Exception {
+        AtomicReference<EditText> ref = new AtomicReference<>();
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        runOnMainSync(() -> {
+            EditText field = (EditText) find(root, v -> name.equals(v.getContentDescription()));
+            ref.set(field);
+            field.getGlobalVisibleRect(bounds);
+        });
+        if (bounds.isEmpty()) throw new AssertionError(name + " is not visible");
+        touch(bounds);
+        EditText field = ref.get();
+        AtomicReference<Boolean> visible = new AtomicReference<>(false);
+        waitUntil(name + " keyboard", () -> {
+            runOnMainSync(() -> visible.set(field.hasFocus() &&
+                root.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime())));
+            return visible.get();
+        });
+        sendStringSync("a");
+        // Exercise the log layout and autoscroll between keystrokes.
+        runOnMainSync(() -> {
+            TextView log = (TextView) find(root, v -> "Output".equals(v.getContentDescription()));
+            for (int i=0;i<15;i++) log.append("message\n");
+        });
+        Thread.sleep(400);
+        sendStringSync("bc");
+        AtomicReference<String> result = new AtomicReference<>();
+        runOnMainSync(() -> result.set(field.hasFocus() ? text(field) : "focus lost"));
+        if (!"abc".equals(result.get())) throw new AssertionError(name + " input " + result.get());
+        runOnMainSync(() -> {
+            android.view.inputmethod.InputConnection input =
+                field.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+            input.setComposingText("при",1);
+            input.commitText("привет",1);
+            result.set(text(field));
+        });
+        if (!"abcпривет".equals(result.get())) throw new AssertionError(name + " IME " + result.get());
+        runOnMainSync(() -> {
+            field.setSelection(1,3);
+            activity.getSystemService(android.content.ClipboardManager.class)
+                .setPrimaryClip(android.content.ClipData.newPlainText("test","XYZ"));
+            field.onTextContextMenuItem(android.R.id.paste);
+            result.set(text(field));
+        });
+        if (!"aXYZпривет".equals(result.get())) throw new AssertionError(name + " paste " + result.get());
+        runOnMainSync(() -> {
+            field.selectAll();
+            activity.getSystemService(android.content.ClipboardManager.class)
+                .setPrimaryClip(android.content.ClipData.newPlainText("test",clipboard));
+        });
+        tap(pasteButton);
+        waitForIdleSync();
+        runOnMainSync(() -> result.set(text(field)));
+        if (!expected.equals(result.get())) throw new AssertionError(name + " button " + result.get());
     }
 
     private void nativePixels() throws Exception {
@@ -148,6 +207,20 @@ public class DeviceTest extends Instrumentation {
         runOnMainSync(() -> root = activity.getWindow().getDecorView());
         waitText("[local]");
         File files = getTargetContext().getFilesDir();
+        if ("input".equals(phase)) {
+            command("new typing");
+            waitText("[typing]");
+            waitForIdleSync();
+            String snippet = "const title = 'Привет';\nconsole.log(title);";
+            inputTest("Code","Вставить",snippet,snippet);
+            inputTest("Terminal","Вст.","open\nmain.js","open main.js");
+            tap("Сохранить");
+            waitText("✓ main.js");
+            command("use local");
+            waitUntil("restored local", () -> "local".equals(activity.getSharedPreferences(
+                "session",0).getString("project","")));
+            return;
+        }
         if ("install".equals(phase)) {
             command("pkg install demolib-1.0-py3-none-any.whl");
             waitUntil("wheel", () -> new File(files, "environments/local/active.json").isFile());

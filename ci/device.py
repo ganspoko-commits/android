@@ -89,6 +89,10 @@ console.log('MODULE_OPEN_' + n);""")
             if path.is_file():
                 archive.write(path, path.relative_to("examples/bridge"))
     put("bridge.zip", example.getvalue())
+    shell("settings put secure show_ime_with_hard_keyboard 1")
+    exercise("input")
+    shell(f"am force-stop {app}")
+    shell("settings put secure show_ime_with_hard_keyboard 0")
     exercise("run")
 except Exception:
     print(shell("logcat -d -t 350 AndroidRuntime:E python.stderr:E chromium:E '*:S'"))

@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 
 class CodeEditor(context: Context) : EditText(context), TextWatcher {
     private val syntax by lazy { Syntax() }
+    private class SyntaxColor(rgb: Int) : ForegroundColorSpan(rgb)
     private val worker = Executors.newSingleThreadExecutor()
     private var revision = 0L
     private var language = ""
@@ -79,6 +80,7 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
         val lines = layout ?: return
         val start = lines.getLineStart(lines.getLineForVertical(scrollY))
         val end = lines.getLineEnd(lines.getLineForVertical(scrollY + height))
+        if (start !in 0..text.length || end !in start..text.length) return
         val snapshot = text.substring(start,end)
         val stamp = revision
         val mode = language
@@ -88,10 +90,10 @@ class CodeEditor(context: Context) : EditText(context), TextWatcher {
             post {
                 if (stamp != revision) return@post
                 val content = text
-                content.getSpans(0,content.length,ForegroundColorSpan::class.java).forEach(content::removeSpan)
+                content.getSpans(0,content.length,SyntaxColor::class.java).forEach(content::removeSpan)
                 for ((from,to,rgb) in colors) {
                     if (from >= 0 && to <= snapshot.length && to > from)
-                        content.setSpan(ForegroundColorSpan(rgb),start+from,start+to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        content.setSpan(SyntaxColor(rgb),start+from,start+to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
         }
