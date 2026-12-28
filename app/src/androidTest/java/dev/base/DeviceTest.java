@@ -66,13 +66,17 @@ public class DeviceTest extends Instrumentation {
         });
     }
 
-    private void command(String cmd) throws Exception {
+    private void submit(String cmd) {
         runOnMainSync(() -> {
             EditText terminal = (EditText) find(root, v -> "Terminal".contentEquals(
                     String.valueOf(v.getContentDescription())));
             terminal.setText(cmd);
         });
         tap("↵");
+    }
+
+    private void command(String cmd) throws Exception {
+        submit(cmd);
         waitText("$ " + cmd);
     }
 
@@ -305,7 +309,18 @@ public class DeviceTest extends Instrumentation {
         tap("Пуск");
         waitText("wgpu ✓ OpenGL ES");
         nativePixels();
-        command("fullscreen");
+        AtomicReference<Integer> before = new AtomicReference<>();
+        runOnMainSync(() -> before.set(find(root, v -> "Native GPU".equals(v.getContentDescription())).getHeight()));
+        submit("fullscreen");
+        waitUntil("full screen changed native surface size", () -> {
+            AtomicReference<Boolean> larger = new AtomicReference<>(false);
+            runOnMainSync(() -> {
+                View nativeView = find(root, v -> "Native GPU".equals(v.getContentDescription()));
+                larger.set(nativeView != null && nativeView.getHeight() > before.get());
+            });
+            return larger.get();
+        });
+        nativePixels();
         runOnMainSync(activity::onBackPressed);
         runOnMainSync(activity::onBackPressed);
         runOnMainSync(() -> {
