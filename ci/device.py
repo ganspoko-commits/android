@@ -101,6 +101,31 @@ console.log('MODULE_OPEN_' + n);""")
     shell(f"am force-stop {app}")
     shell("settings put secure show_ime_with_hard_keyboard 0")
     exercise("run")
+    shell(f"am force-stop {app}")
+    exercise("export")
+    import tempfile
+    import time
+    with tempfile.TemporaryDirectory() as tmp:
+        for version in (1, 2):
+            apk = Path(tmp) / f"game{version}.apk"
+            apk.write_bytes(adb("exec-out", "run-as", app, "cat", f"files/export{version}.apk"))
+            with zipfile.ZipFile(apk) as game:
+                assert game.testzip() is None
+        adb("uninstall", app)
+        assert not shell(f"pm list packages {app}").splitlines().count(f"package:{app}")
+        for version in (1, 2):
+            adb("install", "-r", str(Path(tmp) / f"game{version}.apk"))
+            shell("am start -W -n game.test.standalone/dev.base.player.Player")
+            marker = f"GAME_WASM_{version}_{version}"
+            for _ in range(6):
+                time.sleep(1)
+                ui = shell("uiautomator dump /sdcard/game.xml && cat /sdcard/game.xml")
+                if marker in ui:
+                    break
+            assert marker in ui, ui[:1500]
+            print("PASS_" + marker, flush=True)
+            shell("input keyevent KEYCODE_HOME")
+            time.sleep(3)
 except Exception:
     print(shell("logcat -d -t 350 AndroidRuntime:E python.stderr:E chromium:E '*:S'"))
     raise

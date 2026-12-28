@@ -12,7 +12,7 @@ android {
         targetSdk 35
         testInstrumentationRunner 'dev.base.DeviceTest'
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
-        versionName "1.6"
+        versionName "2.0"
         manifestPlaceholders = [appLabel: 'Base']
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
@@ -36,6 +36,7 @@ chaquopy {
     }
 }
 dependencies {
+    implementation 'com.android.tools.build:apksig:8.8.2'
     implementation('io.noties:prism4j:2.0.0') { exclude group: 'org.jetbrains', module: 'annotations-java5' }
     annotationProcessor 'io.noties:prism4j-bundler:2.0.0'
     implementation 'org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r'
@@ -52,3 +53,12 @@ def rustBuild = tasks.register("buildRust", Exec) {
     commandLine "bash", rootProject.file("native/build.sh"), rustLibs.get().asFile
 }
 tasks.named("preBuild").configure { dependsOn rustBuild }
+
+def playerAssets = layout.buildDirectory.dir('generated/playerAssets')
+android.sourceSets.main.assets.srcDir(playerAssets)
+def playerBuild = tasks.register('buildPlayer', Exec) {
+    inputs.files(rootProject.fileTree('player'), file('src/main/assets/bridge.js'))
+    outputs.dir(playerAssets)
+    commandLine 'bash', rootProject.file('player/build.sh'), android.sdkDirectory, playerAssets.get().asFile
+}
+tasks.named('preBuild').configure { dependsOn playerBuild }

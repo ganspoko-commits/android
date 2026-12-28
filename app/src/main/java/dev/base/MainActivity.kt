@@ -461,6 +461,7 @@ class MainActivity : Activity() {
         menu.item("Создать проект","Python, JavaScript, HTML или 3D",::newProject)
         menu.item("Открыть папку телефона","Загрузки, документы, изображения и создание папок",::deviceFiles)
         menu.item("Импорт файла или ZIP","Файл попадёт в ${root.name}. Из ZIP получится отдельный проект.",::pickFile)
+        menu.item("Экспорт APK","Создать автономное Android-приложение",::exportApk)
         menu.item("Экспорт проекта в ZIP","Выбрать место для сохранения через Android") { command("zip") }
         val recent = prefs.getString("recentFolder",null)
         if (recent != null && access.filesAllowed() && File(recent).isDirectory && recent != root.path)
@@ -493,6 +494,7 @@ class MainActivity : Activity() {
         menu.item("Экспорт текущего файла","Сохранить в выбранном месте телефона") {
             afterSaving { command("export " + opened) }
         }
+        menu.item("Экспорт APK","Создать автономное Android-приложение",::exportApk)
         menu.item("Экспорт проекта в ZIP","Архив с кодом и ресурсами") { command("zip") }
         menu.section("Среда разработки")
         menu.item("История JSON","Просмотреть и отменить последнее обновление") { updatePreview(null) }
@@ -703,7 +705,7 @@ pkg sync [--offline] · pkg check · pkg list · pkg freeze
 pkg use FILE.whl · pkg remove NAME · pkg migrate · export PATH · clear
 inspect · start · run PATH · pwd · mkdir DIR · cat PATH
 tree · backup PATH · restore NAME
-cp SRC DST · crc32 PATH · zip · unzip FILE.zip
+cp SRC DST · crc32 PATH · apk · zip · unzip FILE.zip
 find TEXT · next · goto N · lines PATH · line N PATH
 memory · memory on · memory off · disk
 cache info · cache clear"""
@@ -760,6 +762,8 @@ cache info · cache clear"""
             link("Мои проекты","Открыть или сохранить ZIP",::projectsMenu))
         home.section("Проект · " + project.name)
         home.grid(
+            link("Собрать APK","Самостоятельное приложение",::exportApk),
+            link("Сохранить ZIP","Код и ресурсы") { command("zip") },
             link("Правки JSON","Вставить и проверить") { updateInput() },
             link("История","Откат обновления") { updatePreview(null) },
             link("Файлы","Дерево проекта") { projectTree(project,::openAsset,::browse,::projectQuery) },
@@ -926,8 +930,59 @@ cache info · cache clear"""
         }) { report = storageReport(folder) }
     }
 
+    private fun exportApk() = afterSaving {
+        val folder = project
+        lateinit var defaultEntry:String
+        job(after = {
+            gameForm(folder,defaultEntry) { spec ->
+                lateinit var listing:List<GameFile>
+                job(after = {
+                    reviewGame(spec,listing) { selected ->
+                        val out = cacheDir.resolve("export-" + java.util.UUID.randomUUID() + ".apk")
+                        job(after = {
+                            prefs.edit().putString("pendingApk",out.name).apply()
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "application/vnd.android.package-archive"
+                                putExtra(Intent.EXTRA_TITLE,spec.id + "-" + spec.version + ".apk")
+                            },7)
+                        }) {
+                            GameSigner.build(this,folder,spec,selected,out)
+                            val key = folder.projectKey(filesDir)
+                            getSharedPreferences("game-exports",MODE_PRIVATE).edit()
+                                .putString("id:$key",spec.id).putString("title:$key",spec.name)
+                                .putString("entry:$key",spec.entry).putInt("version:" + spec.id,spec.version).apply()
+                            log("APK подписан · " + spec.id + " · v" + spec.version)
+                        }
+                    }
+                }) { listing = gameFiles(folder,spec) }
+            }
+        }) {
+            defaultEntry = folder.describe().substringBefore('\n').takeUnless { it == "Выберите файл" } ?: opened
+        }
+    }
+
+    private fun saveApk(uri:Uri?) {
+        val name = prefs.getString("pendingApk",null) ?: return
+        val out = cacheDir.inside(name)
+        prefs.edit().remove("pendingApk").apply()
+        if (uri == null) { out.delete(); return }
+        val bytes = out.length()
+        job(after = { toast("APK сохранён · " + sizeText(bytes)) }) {
+            try {
+                require(out.isFile) { "Временный APK недоступен. Повторите экспорт" }
+                out.inputStream().use { input ->
+                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).use { output ->
+                        check(input.copyTo(output,65536) == bytes)
+                    }
+                }
+                log("APK сохранён · " + sizeText(bytes))
+            } finally { out.delete() }
+        }
+    }
+
     private fun settings() {
-        val menu = Actions(this,"Настройки","Base 1.6")
+        val menu = Actions(this,"Настройки","Base 2.0")
         menu.item("Доступ","Папки телефона, камера, микрофон и другие разрешения",::permissions)
         menu.item("Графика wgpu","Выбрать графический API",::backendMenu)
         menu.item("Сбросить доверие","Повторно запросить подтверждение запуска") {
@@ -1504,6 +1559,7 @@ cache info · cache clear"""
                     log("Байт: " + NativeCore.importFile(resolver,src,target))
                 }
             }
+            "apk" -> exportApk()
             "zip" -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_TITLE,folder.name + ".zip")
@@ -1522,6 +1578,7 @@ cache info · cache clear"""
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request,result,data)
+        if (request == 7) return saveApk(if (result == RESULT_OK) data?.data else null)
         if (result != RESULT_OK) return
         val uri = data?.data ?: return
         val folder = project

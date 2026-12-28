@@ -210,6 +210,26 @@ public class DeviceTest extends Instrumentation {
         tap("Редактор");
         waitForIdleSync();
         File files = getTargetContext().getFilesDir();
+        if ("export".equals(phase)) {
+            File site = new File(files,"site");
+            site.mkdirs();
+            for (int version = 1; version <= 2; version++) {
+                String entry = version == 1 ? "main.js" : "index.html";
+                String script = "import {value} from './lib.mjs'; " +
+                    "const n = Number(localStorage.getItem('count') || 0) + 1;" +
+                    "localStorage.setItem('count',String(n));" +
+                    "document.body.textContent='GAME_'+value+'_" + version + "_'+n;";
+                java.nio.file.Files.write(new File(site,"main.js").toPath(),script.getBytes("UTF-8"));
+                java.nio.file.Files.write(new File(site,"index.html").toPath(),
+                    "<html><body><script type=module src=main.js></script></body></html>".getBytes("UTF-8"));
+                java.nio.file.Files.write(new File(site,"lib.mjs").toPath(),
+                    "export const value=new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))?'WASM':'FAIL';".getBytes("UTF-8"));
+                GameSpec spec = new GameSpec("Проверка игры","game.test.standalone",version,entry);
+                GameSigner.INSTANCE.build(getTargetContext(),site,spec,GamePackageKt.gameFiles(site,spec),
+                    new File(files,"export"+version+".apk"));
+            }
+            return;
+        }
         if ("input".equals(phase)) {
             command("new typing");
             waitText("[typing]");
