@@ -9,7 +9,7 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
-fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, graphics: Boolean = false, bridge: ProjectBridge? = null): WebView {
+fun preview(context: MainActivity, root: File, entry: String, log: (String) -> Unit, graphics: Boolean = false, bridge: ProjectBridge? = null): WebView {
     // Distinct storage for every project and each installed module version.
     val key = root.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath + if (graphics) "/.viewer/" else ""
     val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
@@ -23,11 +23,55 @@ fun preview(context: Context, root: File, entry: String, log: (String) -> Unit, 
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            setGeolocationEnabled(true)
             allowFileAccess = false
             allowContentAccess = false
             blockNetworkLoads = true
         }
+        val web = this
         webChromeClient = object : WebChromeClient() {
+            private var pending: PermissionRequest? = null
+            private var location: GeolocationPermissions.Callback? = null
+            private fun active(site:String) = !graphics && web.isAttachedToWindow &&
+                web.url?.startsWith(origin) == true && site.trimEnd('/') == origin.trimEnd('/')
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val site = request.origin.toString()
+                val capabilities = request.resources
+                val names = capabilities.mapNotNull {
+                    when (it) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> android.Manifest.permission.CAMERA
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> android.Manifest.permission.RECORD_AUDIO
+                        else -> null
+                    }
+                }
+                if (!active(site) || pending != null || names.isEmpty() || names.size != capabilities.size) {
+                    request.deny()
+                    return
+                }
+                pending = request
+                context.access.web(root.name,names,{ pending === request && active(site) }) { ok ->
+                    if (pending === request && web.isAttachedToWindow) {
+                        if (ok) request.grant(capabilities) else request.deny()
+                    }
+                    if (pending === request) pending = null
+                }
+            }
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pending === request) pending = null
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(site:String, callback:GeolocationPermissions.Callback) {
+                if (!active(site) || location != null) return callback.invoke(site,false,false)
+                location = callback
+                context.access.web(root.name,listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
+                    { location === callback && active(site) }) { ok ->
+                    if (location === callback && web.isAttachedToWindow) callback.invoke(site,ok,false)
+                    if (location === callback) location = null
+                }
+            }
+            override fun onGeolocationPermissionsHidePrompt() { location = null }
+
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 val source = message.sourceId().orEmpty().substringBefore('?').substringBefore('#')
                 val path = if (source.startsWith(origin)) android.net.Uri.decode(source.removePrefix(origin)) else ""

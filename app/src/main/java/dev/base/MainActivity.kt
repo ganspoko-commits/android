@@ -72,7 +72,7 @@ class MainActivity : Activity() {
         val code = editor.text.toString()
         val save = {
             job(after = {
-                    tabs.select(folder.name,name,editor.selectionStart)
+                    tabs.select(folder.projectKey(filesDir),name,editor.selectionStart)
                     editor.languageFor(name)
                     original = code
                     opened = name
@@ -122,7 +122,7 @@ class MainActivity : Activity() {
 
     private fun showConsole(visible: Boolean) {
         consoleShown = visible
-        consoleButton.text = if (visible) "Скрыть" else "Консоль"
+        consoleButton.text = if (visible) "Скрыть ▾" else "Терминал"
         console.visibility = if (visible) View.VISIBLE else View.GONE
         terminal.visibility = console.visibility
     }
@@ -310,19 +310,199 @@ class MainActivity : Activity() {
         }) { hits = locations(root,snapshot) }
     }
 
-    private fun toolsMenu() {
-        AlertDialog.Builder(this).setTitle(project.name)
-            .setItems(arrayOf("Дерево проекта","Поиск по проекту","Ошибки и предупреждения",
-                "Сохранить и перезапустить проект","Перейти к строке","Экспорт ZIP")) { _,i ->
-                when (i) {
-                    0 -> projectTree(project,::openAsset,::browse,::projectQuery)
-                    1 -> projectQuery()
-                    2 -> command("errors")
-                    3 -> command("restart")
-                    4 -> promptName("Строка","1") { command("goto $it") }
-                    5 -> command("zip")
+    val access by lazy { DeviceAccess(this) }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code,names,results)
+        access.result(code)
+    }
+
+    private fun pickFile() = switch {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        },1)
+    }
+
+    private fun afterSaving(next: () -> Unit) {
+        if (busy) { toast("Сначала завершите текущую операцию"); return }
+        if (!dirty()) next()
+        else AlertDialog.Builder(this).setTitle("Сохранить изменения?")
+            .setMessage(path.text).setNegativeButton("Отмена",null)
+            .setPositiveButton("Сохранить") { _,_ -> saveThen(next) }.show()
+    }
+
+    private fun toast(value:String) = Toast.makeText(this,value,Toast.LENGTH_LONG).show()
+
+    private fun permissions() {
+        val tree = prefs.getString("tree",null)?.let { Uri.parse(it) }
+        val grant = contentResolver.persistedUriPermissions.firstOrNull { it.uri == tree }
+        val folder = grant?.let { DocumentsContract.getTreeDocumentId(it.uri) }
+        access.panel(folder, { command("tree") }, {
+            if (grant != null) {
+                val flags = (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                    (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                runCatching { contentResolver.releasePersistableUriPermission(grant.uri,flags) }
+                    .onFailure { toast(it.toString()); return@panel }
+                prefs.edit().remove("tree").apply()
+                toast("Папка отключена")
+            }
+        }, { afterSaving {
+            job(after = { toast("Копия сохранена · $folder") }) {
+                requireNotNull(tree)
+                val parent = DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree))
+                val out = requireNotNull(DocumentsContract.createDocument(contentResolver,parent,
+                    "application/zip","${project.name}-${System.currentTimeMillis()}.zip"))
+                requireNotNull(contentResolver.openOutputStream(out)).use { exportProject(project,it) }
+            }
+        } },::pickFile)
+    }
+
+    private fun deviceFiles() {
+        val menu = Actions(this,"Файлы телефона",if (access.filesAllowed())
+            "Доступ на чтение и запись включён. Откройте папку проекта или выберите файл для импорта."
+            else "Android ограничивает доступ. Разрешите работу с общими папками или выберите отдельный файл.")
+        if (!access.filesAllowed()) menu.item("Разрешить доступ к файлам","Открыть настройки Android",access::files)
+        else for ((name,dir) in listOf("Загрузки" to "Download","Документы" to "Documents",
+                "Изображения" to "Pictures","Память устройства" to "")) {
+            menu.item(name,dir.ifEmpty { "Все доступные папки" }) {
+                val folder = primaryStorage().resolve(dir)
+                if (folder.isDirectory) deviceFolder(folder)
+                else promptCreate(primaryStorage(),dir)
+            }
+        }
+        menu.item("Выбрать файл через Android","Загрузить ZIP, код или ресурс из другого приложения",::pickFile)
+        menu.item("Права приложения","Папка копий, медиа, камера, микрофон",::permissions)
+        menu.show()
+    }
+
+    private fun promptCreate(parent:File, initial:String = "") {
+        promptName("Создать папку в ${parent.name}",initial) { name ->
+            var destination = parent
+            job(after = { deviceFolder(destination) }) {
+                require('/' !in name)
+                destination = parent.inside(name)
+                require(destination.mkdir()) { "Не удалось создать папку. Проверьте имя и права" }
+            }
+        }
+    }
+
+    private fun deviceFolder(dir: File) {
+        val root = primaryStorage()
+        val isRoot = dir == root
+        var entries = emptyList<File>()
+        job(after = {
+            val options = mutableListOf("＋  Создать папку","Сохранить копию проекта сюда")
+            if (!isRoot) options.addAll(listOf("Открыть эту папку как проект","↑  На уровень выше"))
+            val labels = options + entries.map { if (it.isDirectory) "▸  ${it.name}/" else it.name }
+            AlertDialog.Builder(this).setTitle("Телефон / " + dir.relativeTo(root).path)
+                .setItems(labels.toTypedArray()) { _, i ->
+                    when {
+                        i == 0 -> promptCreate(dir)
+                        i == 1 -> afterSaving {
+                            promptName("Имя новой папки с копией",project.name) { name ->
+                                var copy = dir
+                                job(after = {
+                                    AlertDialog.Builder(this).setTitle("Копия готова").setMessage(copy.path)
+                                        .setPositiveButton("Работать в копии") { _,_ -> openDeviceProject(copy) }
+                                        .setNegativeButton("Остаться",null).show()
+                                }) { copy = folderCopy(project,dir,name) }
+                            }
+                        }
+                        !isRoot && i == 2 -> openDeviceProject(dir)
+                        !isRoot && i == 3 -> deviceFolder(dir.parentFile!!)
+                        else -> {
+                            val file = entries[i-options.size]
+                            if (file.isDirectory) deviceFolder(file) else importDeviceFile(file)
+                        }
+                    }
+                }.setNegativeButton("Закрыть",null).show()
+        }) {
+            require(access.filesAllowed() && dir.canonicalFile.toPath().startsWith(root.toPath()) && dir.canRead()) {
+                "Нет доступа к ${dir.path}"
+            }
+            entries = dir.visibleChildren()
+        }
+    }
+
+    private fun openDeviceProject(folder:File) {
+        AlertDialog.Builder(this).setTitle("Работать прямо в этой папке?")
+            .setMessage("${folder.path}\n\nИзменения будут записываться сюда. Код проекта сможет читать файлы этой папки. Выбирайте отдельную папку проекта.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Открыть") { _,_ -> switch { job { select(checkedFolder(folder.path)) } } }.show()
+    }
+
+    private fun importDeviceFile(file:File) {
+        val archive = file.extension.equals("zip",true)
+        AlertDialog.Builder(this).setTitle(file.name)
+            .setMessage(if (archive) "Распаковать как новый проект внутри Base?" else "Скопировать в проект ${project.name}?")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Импорт") { _,_ -> switch {
+                job(after = { toast("Импортировано · ${file.name}") }) {
+                    if (archive) file.inputStream().use { select(store.importProject(it)) }
+                    else {
+                        val dest = project.inside(file.name)
+                        NativeCore.duplicate(file,dest)
+                        if (dest.extension in sources) select(project,dest.name)
+                    }
                 }
-            }.show()
+            } }.show()
+    }
+
+    private fun projectsMenu() {
+        val root = project
+        val public = root.parentFile != store.projects
+        val menu = Actions(this,"Проекты",if (public) "Рабочая папка · ${root.path}"
+            else "Открыт ${root.name} · внутри Base. Для доступа из других приложений сохраните копию на телефон.")
+        menu.item("Создать проект","Python, JavaScript, HTML или 3D",::newProject)
+        menu.item("Открыть папку телефона","Загрузки, документы, изображения и создание папок",::deviceFiles)
+        menu.item("Импорт файла или ZIP","Файл попадёт в ${root.name}. Из ZIP получится отдельный проект.",::pickFile)
+        menu.item("Экспорт проекта в ZIP","Выбрать место для сохранения через Android") { command("zip") }
+        val recent = prefs.getString("recentFolder",null)
+        if (recent != null && access.filesAllowed() && File(recent).isDirectory && recent != root.path)
+            menu.item("Последняя папка телефона",recent) { openDeviceProject(File(recent)) }
+        menu.section("Внутри Base")
+        store.projects.listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.lastModified() }
+            .forEach { dir ->
+                menu.item(dir.name,if (dir == root) "Открыт сейчас" else "Открыть в редакторе") {
+                    if (dir != root) command("use " + dir.name)
+                }
+            }
+        menu.show()
+    }
+
+    private fun workspaceMenu() {
+        val menu = Actions(this,"Инструменты","Проект · ${project.name}   /   Файл · ${path.text}")
+        menu.item("Запустить проект","Сохранить правки и открыть точку входа") { command("restart") }
+        menu.item("Найти в проекте","Поиск текста во всех исходниках",::projectQuery)
+        menu.item("Ошибки и предупреждения","Перейти к строке из журнала") { command("errors") }
+        menu.item("Перейти к строке","В текущем файле") { promptName("Строка","1") { command("goto $it") } }
+        menu.section("Файлы")
+        menu.item("Папка проекта","Создать файл, папку или импортировать ресурс") { browse() }
+        menu.item("Ресурсы","Открыть assets для моделей, текстур и звуков") {
+            runCatching { browse(project.inside("assets").apply { mkdirs() }) }.onFailure { toast(it.toString()) }
+        }
+        menu.item("Сохранить файл как…","Выбрать новое имя внутри проекта") {
+            promptName("Путь относительно проекта",path.text.toString()) { path.setText(it); command("save") }
+        }
+        menu.item("Экспорт текущего файла","Сохранить в выбранном месте телефона") {
+            afterSaving { command("export " + opened) }
+        }
+        menu.item("Экспорт проекта в ZIP","Архив с кодом и ресурсами") { command("zip") }
+        menu.section("Среда разработки")
+        menu.item("3D / GPU","Модели, WebGL, Three.js, Vulkan и OpenGL ES",::graphicsMenu)
+        menu.item("Зависимости","Проверить и установить недостающие библиотеки") { command("deps sync") }
+        menu.item("Пакеты","Показать библиотеки в терминале") { command("deps list") }
+        menu.item("Модули","Установить или запустить веб-модуль",::moduleMenu)
+        menu.item("Разрешения","Доступ к устройству и файлам",::permissions)
+        menu.item("Сбросить доверие Python","Запрашивать разрешение при следующем запуске") {
+            command("trust reset"); toast("Доверие сброшено")
+        }
+        menu.item("Команды терминала","Справочник команд Base") {
+            AlertDialog.Builder(this).setTitle("Команды").setMessage(help).setPositiveButton("Закрыть",null).show()
+        }
+        menu.item("Очистить журнал","Файлы останутся на месте") { command("clear") }
+        menu.show()
     }
 
     private fun browse(dir: File = project) {
@@ -374,7 +554,7 @@ class MainActivity : Activity() {
     private fun newProject() {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40,12,40,12) }
         val field = EditText(this).apply { hint = "Имя проекта"; setSingleLine() }
-        val options = listOf("main.py", "main.js", "index.html", "WebGL 2 · Three.js", "wgpu · WGSL")
+        val options = listOf("Python · main.py", "JavaScript · main.js", "Веб-страница · index.html", "3D · Three.js", "Нативная графика · WGSL")
         val type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
         }
@@ -383,7 +563,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Новый проект").setView(form)
             .setNegativeButton("Отмена",null).setPositiveButton("Создать") { _,_ ->
                 val name = field.text.toString().trim()
-                val entry = options[type.selectedItemPosition]
+                val entry = options[type.selectedItemPosition].substringAfter(" · ")
                 if (type.selectedItemPosition == options.lastIndex) command("wgpu $name")
                 else if (type.selectedItemPosition == 3) command("webgl $name")
                 else switch { job { select(store.create(name) { it.resolve(entry).createNewFile() }) } }
@@ -443,7 +623,7 @@ class MainActivity : Activity() {
                 return
             }
             AlertDialog.Builder(this).setTitle("Разрешить Python и веб-проект?")
-                .setMessage("${folder.name}/$entry ↔ $script\nPython имеет доступ ко всем данным приложения и сети. Веб-код сможет вызывать функции обработчика. Разрешайте только доверенным проектам.")
+                .setMessage("${folder.name}/$entry ↔ $script\nPython получает все права Base, включая доступ к разрешённым файлам телефона, камере, микрофону и сети. Веб-код сможет вызывать функции обработчика. Разрешайте только доверенным проектам.")
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Подключить") { _,_ ->
                     if (!busy && project == folder && !dirty()) {
@@ -496,7 +676,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private val help = """grep TEXT · errors · restart
+    private val help = """access · storage · folder PATH
+grep TEXT · errors · restart
 deps sync · deps sync --offline · deps list · deps check
 wgpu NAME · backend auto|vulkan|gles
 gpu · model PATH · webgl NAME · js install three · history
@@ -539,79 +720,41 @@ cache info · cache clear"""
         column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xff101620.toInt())
-            setPadding(16, 0, 16, 0)
+            setPadding(dp(9),0,dp(9),0)
         }
         column.fitsSystemWindows = true
         setContentView(column)
+        val title = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0,dp(6),0,dp(5))
+        }
         header = TextView(this).apply {
             setTextColor(0xff81e7c2.toInt())
-            textSize = 16f
-            setPadding(16,12,16,6)
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
             setSingleLine()
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener { projectsMenu() }
         }
-        val title = LinearLayout(this)
-        title.addView(header,LinearLayout.LayoutParams(0,-2,1f))
-        consoleButton = Button(this).apply {
-            text = "Скрыть"
-            isAllCaps = false
-            setOnClickListener { showConsole(!consoleShown) }
-        }
-        title.addView(consoleButton)
-        title.addView(Button(this).apply {
-            text = "Модули"
-            isAllCaps = false
-            setOnClickListener { moduleMenu() }
-        })
+        title.cell(header)
+        title.addView(control("Проекты") { projectsMenu() })
+        title.addView(control("Доступ") { permissions() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
+        title.addView(control("Меню") { workspaceMenu() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         column.addView(title)
         val bar = LinearLayout(this)
         column.addView(bar)
-        fun button(label: String, click: () -> Unit): Button {
-            val item = Button(this).apply {
-                text = label
-                textSize = 13f
-                isAllCaps = false
-                setPadding(0,0,0,0)
-                setTextColor(if (label.contains("Пуск")) 0xff81e7c2.toInt() else 0xffecf3ff.toInt())
-                setOnClickListener { click() }
-            }
-            bar.addView(item, LinearLayout.LayoutParams(0,-2,1f))
-            return item
-        }
-        button("Проекты") {
-            val names = store.projects.list().orEmpty().sorted().toTypedArray()
-            AlertDialog.Builder(this).setTitle("Проекты").setItems(names) { _, i -> command("use " + names[i]) }
-                .setPositiveButton("+ Проект") { _,_ -> newProject() }
-                .setNeutralButton("Импорт") { _,_ -> switch {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }, 1)
-                } }.show()
-        }
-        button("Файлы") { projectTree(project,::openAsset,::browse,::projectQuery) }
-        button("Сохранить") { command("save") }
-        runButton = button("▶ Пуск") {
+        bar.cell(control("Файлы") { projectTree(project,::openAsset,::browse,::projectQuery) })
+        bar.cell(control("Сохранить") { command("save") },1.25f)
+        runButton = control("▶ Пуск файла",true) {
             when {
                 python != null -> command("stop")
+                browser != null || gpuView != null -> closePreview()
                 else -> runDetected()
             }
         }
-        button("•••") {
-            val actions = arrayOf("Редактор","Зависимости","Пакеты","Экспорт файла","Проект в ZIP","Команды","Сбросить доверие Python","На весь экран","Очистить вывод")
-            AlertDialog.Builder(this).setItems(actions) { _, i ->
-                when (i) {
-                    0 -> closePreview()
-                    1 -> command("deps sync")
-                    2 -> command("deps list")
-                    3 -> command("export " + path.text)
-                    4 -> command("zip")
-                    5 -> AlertDialog.Builder(this).setTitle("Команды").setMessage(help).show()
-                    6 -> command("trust reset")
-                    7 -> command("fullscreen")
-                    else -> command("clear")
-                }
-            }.show()
-        }
+        bar.cell(runButton,1.55f)
+        consoleButton = control("Терминал") { showConsole(!consoleShown) }
+        bar.cell(consoleButton,1.25f)
         progress = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
             visibility = View.INVISIBLE
@@ -623,43 +766,29 @@ cache info · cache clear"""
             textSize = 15f
             setSingleLine()
         }
-        path = field("Путь к файлу")
-        val fileRow = LinearLayout(this)
-        fileRow.addView(path,LinearLayout.LayoutParams(0,-2,1f))
-        fileRow.addView(Button(this).apply {
-            text = "Вставить"
-            isAllCaps = false
-            contentDescription = "Paste code"
-            setOnClickListener {
-                closePreview()
-                editor.pasteClipboard(singleLine=false)
-            }
-        })
-        fileRow.addView(Button(this).apply {
-            text = "Поиск"
-            isAllCaps = false
-            setOnClickListener { search() }
-        })
+        path = field("Путь к файлу").apply {
+            isFocusable = false
+            isCursorVisible = false
+            background = null
+            setTextColor(0xffb6c8dd.toInt())
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            setOnClickListener { browse() }
+        }
+        val fileRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        fileRow.cell(path)
+        fileRow.addView(control("Вставить") {
+            closePreview()
+            editor.pasteClipboard(singleLine=false)
+        }.apply { contentDescription = "Paste code" })
+        fileRow.addView(control("Поиск") { search() },LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(5) })
         column.addView(fileRow)
-        val studio = LinearLayout(this)
-        fun tool(label: String, action: () -> Unit) {
-            studio.addView(Button(this).apply {
-                text = label
-                textSize = 13f
-                setPadding(0,0,0,0)
-                isAllCaps = false
-                setBackgroundColor(0xff203149.toInt())
-                setTextColor(0xff91efd2.toInt())
-                setOnClickListener { action() }
-            },LinearLayout.LayoutParams(0,-2,1f))
+        val studio = LinearLayout(this).apply {
+            setPadding(0,dp(4),0,dp(4))
         }
-        tool("Код") { closePreview() }
-        tool("3D / GPU") { graphicsMenu() }
-        tool("Ресурсы") {
-            runCatching { browse(project.inside("assets").apply { mkdirs() }) }
-                .onFailure { log(it.toString()) }
-        }
-        tool("IDE") { toolsMenu() }
+        studio.cell(control("Телефон") { deviceFiles() })
+        studio.cell(control("▶ Проект") { command("restart") })
+        studio.cell(control("3D / GPU") { graphicsMenu() })
+        studio.cell(control("Ошибки") { command("errors") })
         column.addView(studio)
         tabs = EditorTabs(this) { command("open $it") }
         val strip = FrameLayout(this)
@@ -671,7 +800,19 @@ cache info · cache clear"""
         pane.addView(editor)
         strip.addView(completionStrip(editor,tabs),FrameLayout.LayoutParams(-1,-2))
         editor.setOnFocusChangeListener { _, focused -> if (!focused) editor.hideSuggestions() }
-        runButton.setOnLongClickListener { command("restart"); true }
+        pane.setOnHierarchyChangeListener(object: ViewGroup.OnHierarchyChangeListener {
+            private fun update() {
+                val previewing = pane.childCount > 1
+                if (python == null) runButton.text = if (previewing) "К коду" else "▶ Пуск файла"
+                fileRow.visibility = if (previewing) View.GONE else View.VISIBLE
+                strip.visibility = fileRow.visibility
+                val action = studio.getChildAt(1) as Button
+                action.text = if (previewing) "Развернуть" else "▶ Проект"
+                action.setOnClickListener { if (previewing) expandPreview() else command("restart") }
+            }
+            override fun onChildViewAdded(parent:View, child:View) = update()
+            override fun onChildViewRemoved(parent:View, child:View) = update()
+        })
         val scroll = ScrollView(this)
         console = scroll
         output = TextView(this).apply {
@@ -731,18 +872,20 @@ cache info · cache clear"""
             if (values.size == 1) insert(values.first())
             else AlertDialog.Builder(this).setItems(values.toTypedArray()) { _,i -> insert(values[i]) }.show()
         }
-        fun shortcut(label: String, click: () -> Unit) {
+        fun shortcut(label: String, hint: String, click: () -> Unit) {
             terminal.addView(Button(this).apply {
                 text = label
+                contentDescription = hint
+                tooltipText = hint
                 minWidth = 0
                 minimumWidth = 0
                 setPadding(16,0,16,0)
                 setOnClickListener { click() }
             })
         }
-        shortcut("Вст.") { shell.pasteClipboard(singleLine=true) }
-        shortcut("↑") { choices(history.asReversed().distinct()) }
-        shortcut("⇥") {
+        shortcut("Вст.","Вставить команду") { shell.pasteClipboard(singleLine=true) }
+        shortcut("↑","История команд") { choices(history.asReversed().distinct()) }
+        shortcut("⇥","Дополнить команду") {
             val prefix = shell.text.toString()
             val commands = help.split(" · ","\n").map { usage ->
                 usage.split(' ').takeWhile { it.firstOrNull()?.isLowerCase() == true }.joinToString(" ")
@@ -753,6 +896,7 @@ cache info · cache clear"""
             choices((commands + files).distinct().filter { it.startsWith(prefix) })
         }
         terminal.addView(Button(this).apply {
+            contentDescription = "Отправить команду"
             text = "↵"
             minWidth = 0
             minimumWidth = 0
@@ -760,6 +904,7 @@ cache info · cache clear"""
             setOnClickListener { submit() }
         })
         column.addView(terminal)
+        editor.hint = "Вставьте код или откройте «Проекты».\nПуск файла — открытый файл.\nПроект — запуск с главного файла."
         // Leave the active input visible when adjustResize makes a landscape window short.
         column.viewTreeObserver.addOnGlobalLayoutListener {
             if (!fullScreen) {
@@ -771,15 +916,20 @@ cache info · cache clear"""
                 title.visibility = if (compact) View.GONE else View.VISIBLE
                 studio.visibility = title.visibility
                 bar.visibility = if (compact && dp < 270) View.GONE else View.VISIBLE
-                strip.visibility = if (compact && dp < 210) View.GONE else View.VISIBLE
-                fileRow.visibility = if (compact && dp < 160 && !path.hasFocus()) View.GONE else View.VISIBLE
+                strip.visibility = if (pane.childCount > 1 || compact && dp < 210) View.GONE else View.VISIBLE
+                fileRow.visibility = if (pane.childCount > 1 || compact && dp < 160 && !path.hasFocus()) View.GONE else View.VISIBLE
             }
         }
         store.projects.resolve("local").mkdirs()
-        project = store.projects.inside(prefs.getString("project","local")!!)
-        if (!project.isDirectory) project = store.projects.resolve("local")
+        val external = prefs.getString("external",null)
+        val last = if (external == null) runCatching { store.projects.inside(prefs.getString("project","local")!!) }.getOrNull()
+            else runCatching { checkedFolder(external) }.getOrNull()
+        val restored = last?.isDirectory == true
+        project = if (restored) last!! else store.projects.resolve("local")
+        if (!restored) toast("Прежняя папка недоступна. Открыта локальная рабочая область.")
         log("Base · help — команды · ls — файлы")
-        job { select(project, prefs.getString("path", null), true) }
+        job { select(project, if (restored) prefs.getString("path", null) else null, restored) }
+        access.firstLaunch()
     }
 
     private fun select(folder: File, preferred: String? = null, restore: Boolean = false) {
@@ -791,7 +941,7 @@ cache info · cache clear"""
                 folder.resolve("pyproject.toml").isFile)) {
             runCatching { packages.check(folder,name).summary() }.getOrElse { it.toString() }
         } else ""
-        val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.name
+        val recover = restore && draft.isFile && prefs.getString("draftProject",null) == folder.projectKey(filesDir)
         val text = if (recover) draft.readText() else content
         // Persist on the worker before announcing the new selection to the UI.
         remember(folder,name)
@@ -799,13 +949,13 @@ cache info · cache clear"""
             closePreview()
             approval = null
             val switched = project != folder || opened.isEmpty()
-            if (switched) { logStart = output.length(); showConsole(true) }
-            header.text = "BASE    /    ${folder.name}"
+            if (switched) { logStart = output.length(); showConsole(consoleShown) }
+            header.text = if (folder.parentFile == store.projects) "Base  /  ${folder.name}" else "Телефон  /  ${folder.name}"
             original = content
             opened = name
             project = folder
             path.setText(if (recover) prefs.getString("draftPath",name) else name)
-            val cursor = tabs.select(folder.name,name,editor.selectionStart)
+            val cursor = tabs.select(folder.projectKey(filesDir),name,editor.selectionStart)
             editor.languageFor(name)
             editor.setText(text)
             editor.setSelection(cursor.coerceIn(0,text.length))
@@ -816,7 +966,10 @@ cache info · cache clear"""
     }
 
     private fun remember(folder: File, name: String) {
-        check(prefs.edit().putString("project",folder.name).putString("path",name).commit()) {
+        val edit = prefs.edit().putString("project",folder.name).putString("path",name)
+        if (folder.parentFile == store.projects) edit.remove("external")
+        else edit.putString("external",folder.path).putString("recentFolder",folder.path)
+        check(edit.commit()) {
             "Не удалось сохранить выбор проекта"
         }
     }
@@ -829,7 +982,7 @@ cache info · cache clear"""
             return
         }
         if (line == "stop") {
-            python?.stop() ?: closePreview()
+            if (bridge != null) closePreview() else python?.stop() ?: closePreview()
             return
         }
         if (line == "fullscreen") { expandPreview(); return }
@@ -858,6 +1011,12 @@ cache info · cache clear"""
                     log("wgpu · ${gpuModes[index]}")
                 }
             }
+            "access" -> permissions()
+            "storage" -> deviceFiles()
+            "folder" -> if (!access.filesAllowed()) deviceFiles() else runCatching {
+                val dir = primaryStorage().inside(arg)
+                openDeviceProject(checkedFolder(dir.path))
+            }.onFailure { toast(it.toString()) }
             "gpu" -> graphics()
             "model" -> graphics(arg)
             "webgl" -> job {
@@ -1012,7 +1171,8 @@ cache info · cache clear"""
                 log("Байт: " + NativeCore.duplicate(folder.inside(arg.substringBefore(' ')),
                     folder.inside(arg.substringAfter(' '))))
             }
-            "tree" -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3)
+            "tree" -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),3)
             "backup", "restore" -> job {
                 val tree = Uri.parse(requireNotNull(prefs.getString("tree", null)) { "Сначала выполните tree" })
                 val id = DocumentsContract.getTreeDocumentId(tree)
@@ -1067,10 +1227,19 @@ cache info · cache clear"""
                 val dest = requireNotNull(contentResolver.openOutputStream(uri,"wt"))
                 exportProject(folder,dest)
                 log("Проект ${folder.name} сохранён в ZIP")
+                runOnUiThread { toast("ZIP сохранён") }
                 return@job
             }
             if (request == 3) {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                val mask = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                val flags = data.flags and mask
+                require(flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0) { "Для копий нужна запись" }
+                contentResolver.takePersistableUriPermission(uri,flags)
+                val old = prefs.getString("tree",null)
+                if (old != null && old != uri.toString()) runCatching {
+                    contentResolver.releasePersistableUriPermission(Uri.parse(old),mask)
+                }
+                runOnUiThread { toast("Папка для резервных копий подключена") }
                 prefs.edit().putString("tree",uri.toString()).apply()
                 log("Папка подключена")
                 return@job
@@ -1144,7 +1313,7 @@ cache info · cache clear"""
 
     private fun askPython(folder: File, name: String) {
         AlertDialog.Builder(this).setTitle("Доверяете ${folder.name}/$name?")
-            .setMessage("Python имеет доступ ко всем данным приложения и сети. «На сеанс» разрешает повторный запуск, пока файлы проекта и пакеты не изменились. Проверка читает все эти файлы.")
+            .setMessage("Python получает все права Base, включая доступ к разрешённым файлам телефона, камере, микрофону и сети. «На сеанс» разрешает повторный запуск, пока файлы проекта и пакеты не изменились. Проверка читает все эти файлы.")
             .setNegativeButton("Отмена",null)
             .setNeutralButton("На сеанс") { _,_ -> checkPython(folder,name,null) }
             .setPositiveButton("Запустить") { _,_ -> startPython(folder,name) }
@@ -1158,7 +1327,7 @@ cache info · cache clear"""
         shell.hint = if (channel == null) "Ввод для Python" else "Python ↔ Web · stop"
         runButton.text = "■ Стоп"
         log("Python · $name")
-        val session = PythonSession(this,folder.name,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
+        val session = PythonSession(this,if (folder.parentFile == store.projects) folder.name else folder.path,name,{ if (channel == null) output.append(it) else channel.output(it) }) { status ->
             if (channel != null) {
                 channel.close()
                 bridge = null
@@ -1166,7 +1335,7 @@ cache info · cache clear"""
             busy = false
             python = null
             shell.hint = "$ Команда · help"
-            runButton.text = "▶ Пуск"
+            runButton.text = if (pane.childCount>1) "К коду" else "▶ Пуск файла"
             if (!isDestroyed && status.isNotEmpty()) log(status)
         }
         if (channel != null) session.onReady = channel::bound
@@ -1236,7 +1405,7 @@ cache info · cache clear"""
         if (!dirty() && opened.isNotEmpty()) draft.delete()
         if (dirty()) {
             val code = editor.text.toString()
-            prefs.edit().putString("draftProject",project.name).putString("draftPath",path.text.toString()).apply()
+            prefs.edit().putString("draftProject",project.projectKey(filesDir)).putString("draftPath",path.text.toString()).apply()
             runCatching { draft.replaceFrom(code.byteInputStream()) }.onFailure { log(it.toString()) }
         }
         super.onPause()

@@ -1,6 +1,7 @@
 package dev.base
 
 import android.app.Service
+import java.io.File
 import android.content.Intent
 import android.os.*
 import com.chaquo.python.Python
@@ -23,7 +24,9 @@ class PythonService : Service() {
             started = true
             thread(name = "python-script") {
                 val status = try {
-                    val folder = filesDir.resolve("projects").inside(data.getString("project")!!)
+                    val name = data.getString("project")!!
+                    val folder = if (File(name).isAbsolute) checkedFolder(name)
+                        else filesDir.resolve("projects").inside(name)
                     val entry = data.getString("entry")!!
                     require(folder.inside(entry).isFile && entry.endsWith(".py"))
                     if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))

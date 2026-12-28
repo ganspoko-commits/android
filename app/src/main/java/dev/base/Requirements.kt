@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
 fun environment(files: File, project: File) =
-    files.resolve("environments").inside(project.name).apply { mkdirs() }
+    files.resolve("environments").inside(project.projectKey(files)).apply { mkdirs() }
 
 // Use Android's TLS trust store, with network access limited to PyPI's two endpoints.
 class PyPI {

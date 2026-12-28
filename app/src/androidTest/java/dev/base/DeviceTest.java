@@ -216,6 +216,24 @@ public class DeviceTest extends Instrumentation {
             inputTest("Terminal","Вст.","open\nmain.js","open main.js");
             tap("Сохранить");
             waitText("✓ main.js");
+            runOnMainSync(() -> activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(root.getWindowToken(),0));
+            command("folder Documents/BaseCI");
+            confirm("Открыть");
+            waitText("[BaseCI]");
+            command("open shared.js");
+            waitText("shared.js");
+            runOnMainSync(() -> {
+                EditText code = (EditText) find(root, v -> "Code".equals(v.getContentDescription()));
+                code.setText("console.log('Shared_'+ 'OK')");
+            });
+            command("save");
+            waitText("✓ shared.js");
+            File shared = new File(android.os.Environment.getExternalStorageDirectory(),"Documents/BaseCI/shared.js");
+            if (!shared.isFile()) throw new AssertionError("Missing public file");
+            command("run shared.js");
+            waitText("Shared_OK");
+            runOnMainSync(activity::onBackPressed);
             command("use local");
             waitUntil("restored local", () -> "local".equals(activity.getSharedPreferences(
                 "session",0).getString("project","")));
@@ -341,7 +359,6 @@ public class DeviceTest extends Instrumentation {
         waitText("BRIDGE_OK 177318f5");
         tap("Стоп");
         waitText("▶ Пуск");
-        runOnMainSync(activity::onBackPressed);
         command("deps check");
         waitText("✓ math@1.0");
         command("use local");

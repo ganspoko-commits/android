@@ -26,6 +26,11 @@ try:
     updated = "app/build/outputs/apk/debug/app-debug.apk"
     previous = os.path.join(os.getenv("RUNNER_TEMP","/tmp"), "previous.apk")
     adb("install", "-r", previous if os.path.isfile(previous) else updated)
+    # Test the shared-folder workflow with permissions granted by the API 30 test device.
+    for capability in ("CAMERA","RECORD_AUDIO","READ_EXTERNAL_STORAGE"):
+        shell(f"pm grant {app} android.permission.{capability}")
+    shell(f"appops set --uid {app} MANAGE_EXTERNAL_STORAGE allow")
+    shell("mkdir -p /sdcard/Documents/BaseCI")
     shell("settings put secure show_ime_with_hard_keyboard 0")
     shell("svc wifi disable; svc data disable")
     adb("install", "-r", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
